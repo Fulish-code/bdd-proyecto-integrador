@@ -1,0 +1,120 @@
+P-04 · Modificar un producto en el nodo que publica el catálogo
+======================================================================
+Ejecutado: 2026-11-30 15:55:21
+
+>>> Antes: precio de ABR-003 en los tres nodos
+
+┌─ central · CadenaCentral · 15:55:21
+│ SELECT sku, name, price FROM dbo.product WHERE sku IN ('ABR-003','NUE-001');
+└─ resultado:
+sku name price
+--- ---- -----
+ABR-003 Aceite vegetal 900 ml 48.90
+
+(1 rows affected)
+
+┌─ sucursala · SucursalA · 15:55:21
+│ SELECT sku, name, price FROM dbo.product WHERE sku IN ('ABR-003','NUE-001');
+└─ resultado:
+sku name price
+--- ---- -----
+ABR-003 Aceite vegetal 900 ml 48.90
+
+(1 rows affected)
+
+┌─ sucursalb · SucursalB · 15:55:22
+│ SELECT sku, name, price FROM dbo.product WHERE sku IN ('ABR-003','NUE-001');
+└─ resultado:
+sku name price
+--- ---- -----
+ABR-003 Aceite vegetal 900 ml 48.90
+
+(1 rows affected)
+
+>>> Cambio en Central: sube el precio y se da de alta un producto nuevo
+
+┌─ central · CadenaCentral · 15:55:22
+│ UPDATE dbo.product SET price = 52.40 WHERE sku = 'ABR-003';
+│ INSERT dbo.product (sku, name, supplier_id, price)
+│ SELECT 'NUE-001', N'Galletas integrales 300 g', supplier_id, 41.00 FROM dbo.supplier WHERE name = N'Distribuidora del Pacífico';
+└─ resultado:
+
+(1 rows affected)
+
+(1 rows affected)
+
+>>> Token de seguimiento para medir la latencia de replicación
+
+┌─ central · CadenaCentral · 15:55:22
+│ DECLARE @t INT;
+│ EXEC sys.sp_posttracertoken @publication = N'pub_catalogo', @tracer_token_id = @t OUTPUT;
+│ SELECT @t AS tracer_token_id;
+└─ resultado:
+tracer_token_id
+---------------
+-2147483648
+
+(1 rows affected)
+
+┌─ central · CadenaCentral · 15:55:38
+│ DECLARE @tok TABLE (tracer_id INT, publisher_commit DATETIME);
+│ INSERT @tok EXEC sys.sp_helptracertokens @publication = N'pub_catalogo';
+│ DECLARE @t INT = (SELECT MAX(tracer_id) FROM @tok);
+│ EXEC sys.sp_helptracertokenhistory @publication = N'pub_catalogo', @tracer_id = @t;  -- latencias en segundos
+└─ resultado:
+
+(1 rows affected)
+
+(1 rows affected)
+
+(1 rows affected)
+distributor_latency subscriber subscriber_db subscriber_latency overall_latency
+------------------- ---------- ------------- ------------------ ---------------
+1 SUCURSALA SucursalA 1 2
+1 SUCURSALB SucursalB 0 1
+
+(2 rows affected)
+
+>>> Después (15 s): el cambio llegó a ambos suscriptores
+
+┌─ sucursala · SucursalA · 15:55:39
+│ SELECT sku, name, price FROM dbo.product WHERE sku IN ('ABR-003','NUE-001');
+└─ resultado:
+sku name price
+--- ---- -----
+ABR-003 Aceite vegetal 900 ml 52.40
+NUE-001 Galletas integrales 300 g 41.00
+
+(2 rows affected)
+
+┌─ sucursalb · SucursalB · 15:55:39
+│ SELECT sku, name, price FROM dbo.product WHERE sku IN ('ABR-003','NUE-001');
+└─ resultado:
+sku name price
+--- ---- -----
+ABR-003 Aceite vegetal 900 ml 52.40
+NUE-001 Galletas integrales 300 g 41.00
+
+(2 rows affected)
+
+┌─ distribuidor · distribution · 15:55:39
+│ SELECT TOP 4 a.subscriber_db, h.time, h.comments
+│ FROM dbo.MSdistribution_history h JOIN dbo.MSdistribution_agents a ON a.id = h.agent_id
+│ WHERE h.comments LIKE '%delivered%' ORDER BY h.time DESC;
+└─ resultado:
+subscriber_db time comments
+------------- ---- --------
+SucursalA 2026-11-30 22:55:25.197 3 transaction(s) with 3 command(s) were delivered.
+SucursalB 2026-11-30 22:55:24.733 3 transaction(s) with 3 command(s) were delivered.
+SucursalB 2026-11-30 22:52:47.483 Delivered snapshot from the 'unc\CENTRAL_CADENACENTRAL_PUB_CATALOGO\20261130225229\' sub-folder in 1201 milliseconds
+SucursalA 2026-11-30 22:52:46.290 Delivered snapshot from the 'unc\CENTRAL_CADENACENTRAL_PUB_CATALOGO\20261130225229\' sub-folder in 773 milliseconds
+
+(4 rows affected)
+
+>>> La sucursal no puede modificar el catálogo (trigger NOT FOR REPLICATION)
+
+┌─ sucursala · SucursalA · 15:55:40
+│ UPDATE dbo.product SET price = 1 WHERE sku = 'ABR-003';
+└─ resultado:
+Msg 50010, Level 16, State 1, Server sucursala, Procedure trg_product_ro, Line 2
+El catálogo de productos es de solo lectura en la sucursal; se modifica en Central.

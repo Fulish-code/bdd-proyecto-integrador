@@ -1,0 +1,93 @@
+P-09 · Venta con producto inexistente o existencias insuficientes
+======================================================================
+Ejecutado: 2026-11-30 16:02:29
+
+>>> Producto inexistente
+
+┌─ sucursala · SucursalA · 16:02:29
+│ EXEC dbo.sp_registrar_venta @username = 'cajero1.a', @items = N'[{"sku":"ABR-001","amount":1},{"sku":"XXX-999","amount":1}]';
+└─ resultado:
+Msg 50005, Level 16, State 1, Server sucursala, Procedure dbo.sp_registrar_venta, Line 46
+Producto inexistente: XXX-999
+
+>>> Existencias insuficientes en UNA partida: la venta completa se revierte (atomicidad)
+
+┌─ sucursala · SucursalA · 16:02:29
+│ SELECT (SELECT COUNT(*) FROM dbo.sale) AS ventas_antes, (SELECT balance FROM dbo.stock s JOIN dbo.product p ON p.product_id = s.product_id WHERE p.sku = 'ABR-001') AS abr001_antes;
+│ BEGIN TRY
+│   EXEC dbo.sp_registrar_venta @username = 'cajero1.a', @items = N'[{"sku":"ABR-001","amount":1},{"sku":"BEB-001","amount":9999}]';
+│ END TRY BEGIN CATCH SELECT ERROR_NUMBER() AS error, ERROR_MESSAGE() AS mensaje; END CATCH
+│ SELECT (SELECT COUNT(*) FROM dbo.sale) AS ventas_despues, (SELECT balance FROM dbo.stock s JOIN dbo.product p ON p.product_id = s.product_id WHERE p.sku = 'ABR-001') AS abr001_despues;
+└─ resultado:
+ventas_antes abr001_antes
+------------ ------------
+35 44.00
+
+(1 rows affected)
+error mensaje
+----- -------
+50006 Existencias insuficientes: la venta se canceló completa.
+
+(1 rows affected)
+ventas_despues abr001_despues
+-------------- --------------
+35 44.00
+
+(1 rows affected)
+
+>>> Cantidad inválida, usuario o cliente inexistente
+
+┌─ sucursala · SucursalA · 16:02:30
+│ BEGIN TRY EXEC dbo.sp_registrar_venta 'cajero1.a', N'[{"sku":"ABR-001","amount":-2}]'; END TRY BEGIN CATCH SELECT ERROR_MESSAGE() AS cantidad_negativa; END CATCH
+│ BEGIN TRY EXEC dbo.sp_registrar_venta 'nadie', N'[{"sku":"ABR-001","amount":1}]'; END TRY BEGIN CATCH SELECT ERROR_MESSAGE() AS usuario; END CATCH
+│ BEGIN TRY EXEC dbo.sp_registrar_venta 'cajero1.a', N'[{"sku":"ABR-001","amount":1}]', 'XAXX010101000'; END TRY BEGIN CATCH SELECT ERROR_MESSAGE() AS cliente; END CATCH
+└─ resultado:
+cantidad_negativa
+-----------------
+Cantidad inválida: debe ser mayor que cero.
+
+(1 rows affected)
+usuario
+-------
+Usuario inexistente en esta sucursal.
+
+(1 rows affected)
+cliente
+-------
+Cliente inexistente (RFC no registrado).
+
+(1 rows affected)
+
+>>> Restricciones de la base aunque se salte el procedimiento
+
+┌─ sucursala · SucursalA · 16:02:30
+│ -- FK: producto inexistente en el detalle
+│ INSERT dbo.sale_detail (sale_id, product_id, amount, price)
+│ SELECT TOP 1 sale_id, NEWID(), 1, 10 FROM dbo.sale;
+└─ resultado:
+Msg 547, Level 16, State 1, Server sucursala, Line 3
+The INSERT statement conflicted with the FOREIGN KEY constraint "fk_detail_product". The conflict occurred in database "SucursalA", table "dbo.product", column 'product_id'.
+The statement has been terminated.
+
+┌─ sucursala · SucursalA · 16:02:31
+│ -- CHECK: existencia negativa
+│ UPDATE dbo.stock SET balance = -5 WHERE product_id = (SELECT product_id FROM dbo.product WHERE sku = 'ABR-001');
+└─ resultado:
+Msg 547, Level 16, State 1, Server sucursala, Line 3
+The UPDATE statement conflicted with the CHECK constraint "ck_stock_balance". The conflict occurred in database "SucursalA", table "dbo.stock", column 'balance'.
+The statement has been terminated.
+
+┌─ sucursala · SucursalA · 16:02:31
+│ -- Devolver más de lo vendido
+│ DECLARE @v UNIQUEIDENTIFIER = (SELECT TOP 1 d.sale_id FROM dbo.sale_detail d JOIN dbo.product p ON p.product_id = d.product_id WHERE p.sku = 'ABR-001' AND d.amount = 2);
+│ BEGIN TRY EXEC dbo.sp_registrar_devolucion 'cajero1.a', @v, 'ABR-001', 5; END TRY BEGIN CATCH SELECT ERROR_MESSAGE() AS devolucion_excesiva; END CATCH
+│ EXEC dbo.sp_registrar_devolucion 'cajero1.a', @v, 'ABR-001', 1;   -- válida
+│ SELECT sku, balance, devuelto, diferencia FROM dbo.v_auditoria_stock WHERE sku = 'ABR-001';
+└─ resultado:
+devolucion_excesiva
+-------------------
+No se puede devolver más de lo vendido.
+
+(1 rows affected)
+Msg 3930, Level 16, State 1, Server sucursala, Procedure dbo.sp_registrar_devolucion, Line 10
+The current transaction cannot be committed and cannot support operations that write to the log file. Roll back the transaction.

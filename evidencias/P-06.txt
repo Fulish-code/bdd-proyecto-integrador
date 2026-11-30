@@ -1,0 +1,88 @@
+P-06 · Operaciones concurrentes sobre existencias limitadas (LAC-002)
+======================================================================
+Ejecutado: 2026-11-30 15:55:51
+
+>>> Estado inicial en Sucursal A: 1 unidad de LAC-002
+
+┌─ sucursala · SucursalA · 15:55:51
+│ SELECT sku, balance, vendido, diferencia FROM dbo.v_auditoria_stock WHERE sku = 'LAC-002';
+└─ resultado:
+sku balance vendido diferencia
+--- ------- ------- ----------
+LAC-002 1.00 .00 .00
+
+(1 rows affected)
+
+>>> Caso 1 · procedimiento INGENUO (lee, espera 3 s, escribe): dos cajas venden 1 unidad al mismo tiempo
+
+┌─ sucursala · SucursalA · 15:55:51
+│ EXEC dbo.sp_venta_ingenua 'cajero1.a', 'LAC-002', 1, 3000;
+└─ resultado:
+sale_id saldo_leido saldo_escrito
+------- ----------- -------------
+3E4A1D9A-57D0-4487-A4A6-B102BAFDCEC5 1.00 .00
+
+┌─ sucursala · SucursalA · 15:55:51
+│ EXEC dbo.sp_venta_ingenua 'cajero2.a', 'LAC-002', 1, 3000;
+└─ resultado:
+sale_id saldo_leido saldo_escrito
+------- ----------- -------------
+855E55A9-DE0D-4E08-87BC-BACBF66F0459 1.00 .00
+
+>>> Resultado: ambas ventas pasaron, se vendieron 2 unidades de 1 (actualización perdida)
+
+┌─ sucursala · SucursalA · 15:55:55
+│ SELECT sku, balance, entradas, vendido, esperado, diferencia FROM dbo.v_auditoria_stock WHERE sku = 'LAC-002';
+└─ resultado:
+sku balance entradas vendido esperado diferencia
+--- ------- -------- ------- -------- ----------
+LAC-002 .00 1.00 2.00 -1.00 1.00
+
+(1 rows affected)
+
+>>> Se corrige con un reabasto de 1 unidad para repetir el escenario con el procedimiento correcto
+
+┌─ sucursala · SucursalA · 15:55:55
+│ EXEC dbo.sp_reabastecer 'LAC-002', 1;
+│ SELECT sku, balance FROM dbo.v_auditoria_stock WHERE sku = 'LAC-002';
+└─ resultado:
+sku balance
+--- -------
+LAC-002 1.00
+
+(1 rows affected)
+
+>>> Caso 2 · sp_registrar_venta (UPDATE condicionado con UPDLOCK): la primera mantiene la transacción 3 s
+
+┌─ sucursala · SucursalA · 15:55:55
+│ EXEC dbo.sp_registrar_venta @username = 'cajero1.a', @items = N'[{"sku":"LAC-002","amount":1}]', @demora_ms = 3000;
+└─ resultado:
+sale_id total
+------- -----
+1990617B-90EE-415E-A096-6947DE7C5532 72.0000
+
+┌─ sucursala · SucursalA · 15:55:56
+│ DECLARE @t0 DATETIME2 = SYSDATETIME();
+│ BEGIN TRY
+│   EXEC dbo.sp_registrar_venta @username = 'cajero2.a', @items = N'[{"sku":"LAC-002","amount":1}]';
+│ END TRY
+│ BEGIN CATCH
+│   SELECT ERROR_NUMBER() AS error, ERROR_MESSAGE() AS mensaje, DATEDIFF(MILLISECOND, @t0, SYSDATETIME()) AS ms_esperando;
+│ END CATCH
+└─ resultado:
+error mensaje ms_esperando
+----- ------- ------------
+50006 Existencias insuficientes: la venta se canceló completa. 2389
+
+(1 rows affected)
+
+>>> Resultado: una venta, existencia 0; la segunda esperó el bloqueo y se rechazó
+
+┌─ sucursala · SucursalA · 15:55:59
+│ SELECT sku, balance, entradas, vendido, esperado, diferencia FROM dbo.v_auditoria_stock WHERE sku = 'LAC-002';
+└─ resultado:
+sku balance entradas vendido esperado diferencia
+--- ------- -------- ------- -------- ----------
+LAC-002 .00 2.00 3.00 -1.00 1.00
+
+(1 rows affected)

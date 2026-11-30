@@ -1,0 +1,46 @@
+P-02 · Insertar una venta en Sucursal B
+======================================================================
+Ejecutado: 2026-11-30 15:55:17
+
+┌─ sucursalb · SucursalB · 15:55:17
+│ DECLARE @id UNIQUEIDENTIFIER;
+│ EXEC dbo.sp_registrar_venta @username = 'cajero1.b',
+│      @items = N'[{"sku":"LIM-001","amount":1},{"sku":"ABR-007","amount":1}]', @sale_id = @id OUTPUT;
+│ SELECT sale_id, store_id, username, cliente, total FROM dbo.v_venta_total WHERE sale_id = @id;
+│ SELECT store_id, COUNT(*) AS ventas FROM dbo.sale GROUP BY store_id;   -- solo existe B
+└─ resultado:
+sale_id total
+------- -----
+94E66A7D-1E7B-467C-AAB8-C4D8222A5857 173.0000
+sale_id store_id username cliente total
+------- -------- -------- ------- -----
+94E66A7D-1E7B-467C-AAB8-C4D8222A5857 00000000-0000-0000-0000-00000000000B cajero1.b Público en general 173.0000
+
+(1 rows affected)
+store_id ventas
+-------- ------
+00000000-0000-0000-0000-00000000000B 31
+
+(1 rows affected)
+
+>>> El fragmento de B no acepta ventas de A (predicado de fragmentación como CHECK)
+
+┌─ sucursalb · SucursalB · 15:55:17
+│ INSERT dbo.sale (store_id, user_id)
+│ SELECT '00000000-0000-0000-0000-00000000000A', user_id FROM dbo.user_account WHERE username = 'cajero1.b';
+└─ resultado:
+Msg 547, Level 16, State 1, Server sucursalb, Line 2
+The INSERT statement conflicted with the CHECK constraint "ck_sale_store". The conflict occurred in database "SucursalB", table "dbo.sale", column 'store_id'.
+The statement has been terminated.
+
+>>> Desde Central: la venta nueva aparece solo en la rama B de la vista distribuida
+
+┌─ central · CadenaCentral · 15:55:17
+│ SELECT st.code AS sucursal, COUNT(*) AS ventas FROM dbo.v_sale s JOIN dbo.store st ON st.store_id = s.store_id GROUP BY st.code;
+└─ resultado:
+sucursal ventas
+-------- ------
+A 31
+B 31
+
+(2 rows affected)

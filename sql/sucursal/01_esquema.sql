@@ -1,140 +1,102 @@
 /* =====================================================================
-   NODOS 2 y 3 · SUCURSAL (Suscriptor)
-   Variables sqlcmd:  SUC = A | B
-   En SSMS: menú Query > SQLCMD Mode y agregar al inicio, por ejemplo:
-       :setvar SUC A
-   Crea la base Sucursal$(SUC) con:
-     - tablas del catálogo (las llena la replicación; solo lectura local)
+   NODOS 2 y 3 · SUCURSAL (Suscriptor) — base sucursal_a / sucursal_b
+   Uso (conectado a la base postgres):
+       psql -U postgres -d postgres -v SUC=a -f sql/sucursal/01_esquema.sql
+   Crea:
+     - catálogo replicado (lo llena la suscripción; solo lectura local)
      - fragmentos horizontales locales: stock, user_account, sale,
-       sale_detail, sale_return, return_detail, resupply
+       sale_detail, return, return_detail, resupply
    ===================================================================== */
-IF DB_ID('Sucursal$(SUC)') IS NULL CREATE DATABASE Sucursal$(SUC);
-GO
-USE Sucursal$(SUC);
-GO
+\set ON_ERROR_STOP on
+\set DB sucursal_ :SUC
+SELECT upper(:'SUC') AS code, ('00000000-0000-0000-0000-00000000000' || lower(:'SUC'))::uuid AS store_id \gset
+CREATE DATABASE :"DB";
+\connect :DB
+CREATE EXTENSION pgcrypto;          -- hash de contraseñas
 
-/* ---------- Catálogo replicado desde Central ----------
-   Misma estructura que en Central. Las FK entre tablas replicadas son
-   NOT FOR REPLICATION: el agente de distribución aplica los cambios en el
-   orden en que se confirmaron en Central. */
-CREATE TABLE dbo.supplier (
-    supplier_id   UNIQUEIDENTIFIER NOT NULL CONSTRAINT pk_supplier PRIMARY KEY,
-    name          NVARCHAR(120) NOT NULL,
-    phone_number  NVARCHAR(20)  NULL,
-    email         NVARCHAR(120) NULL
-);
-CREATE TABLE dbo.store (
-    store_id      UNIQUEIDENTIFIER NOT NULL CONSTRAINT pk_store PRIMARY KEY,
-    code          CHAR(1)       NOT NULL,
-    name          NVARCHAR(120) NOT NULL,
-    address       NVARCHAR(250) NOT NULL,
-    phone_number  NVARCHAR(20)  NULL,
-    email         NVARCHAR(120) NULL
-);
-CREATE TABLE dbo.product (
-    product_id    UNIQUEIDENTIFIER NOT NULL CONSTRAINT pk_product PRIMARY KEY,
-    sku           VARCHAR(30)   NOT NULL,
-    name          NVARCHAR(150) NOT NULL,
-    supplier_id   UNIQUEIDENTIFIER NOT NULL
-                  CONSTRAINT fk_product_supplier REFERENCES dbo.supplier(supplier_id) NOT FOR REPLICATION,
-    price         DECIMAL(12,2) NOT NULL
-);
--- Fragmento vertical "datos generales" de customer (el de contacto se queda en Central)
-CREATE TABLE dbo.customer_general (
-    customer_id   UNIQUEIDENTIFIER NOT NULL CONSTRAINT pk_customer_general PRIMARY KEY,
-    first_name    NVARCHAR(80)  NOT NULL,
-    last_name     NVARCHAR(80)  NOT NULL,
-    rfc           VARCHAR(13)   NULL
-);
-GO
--- El catálogo solo se modifica en Central: cualquier cambio local se rechaza.
--- NOT FOR REPLICATION hace que el trigger no se dispare con el agente de replicación.
-CREATE TRIGGER dbo.trg_supplier_ro ON dbo.supplier AFTER INSERT, UPDATE, DELETE NOT FOR REPLICATION
-AS THROW 50010, N'El catálogo de proveedores es de solo lectura en la sucursal; se modifica en Central.', 1;
-GO
-CREATE TRIGGER dbo.trg_store_ro ON dbo.store AFTER INSERT, UPDATE, DELETE NOT FOR REPLICATION
-AS THROW 50010, N'El catálogo de sucursales es de solo lectura en la sucursal; se modifica en Central.', 1;
-GO
-CREATE TRIGGER dbo.trg_product_ro ON dbo.product AFTER INSERT, UPDATE, DELETE NOT FOR REPLICATION
-AS THROW 50010, N'El catálogo de productos es de solo lectura en la sucursal; se modifica en Central.', 1;
-GO
-CREATE TRIGGER dbo.trg_customer_ro ON dbo.customer_general AFTER INSERT, UPDATE, DELETE NOT FOR REPLICATION
-AS THROW 50010, N'Los clientes se registran en Central.', 1;
-GO
+\ir ../comun/01_catalogo.sql
 
-/* ---------- Fragmentos horizontales locales ----------
-   Predicado: store_id = '00000000-0000-0000-0000-00000000000$(SUC)'
-   Lo garantiza un CHECK en cada tabla (también permite que la vista
-   particionada distribuida de Central descarte la sucursal que no aplica). */
+/* El catálogo solo se modifica en Central. Los triggers normales NO se
+   disparan cuando escribe el proceso de replicación lógica (corre con
+   session_replication_role = replica), así que bloquean solo cambios locales. */
+CREATE FUNCTION catalogo_solo_lectura() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION 'La tabla % es de solo lectura en la sucursal; se modifica en Central', TG_TABLE_NAME
+          USING ERRCODE = 'insufficient_privilege';
+END $$;
+CREATE TRIGGER solo_lectura BEFORE INSERT OR UPDATE OR DELETE ON supplier         FOR EACH ROW EXECUTE FUNCTION catalogo_solo_lectura();
+CREATE TRIGGER solo_lectura BEFORE INSERT OR UPDATE OR DELETE ON store            FOR EACH ROW EXECUTE FUNCTION catalogo_solo_lectura();
+CREATE TRIGGER solo_lectura BEFORE INSERT OR UPDATE OR DELETE ON product          FOR EACH ROW EXECUTE FUNCTION catalogo_solo_lectura();
+CREATE TRIGGER solo_lectura BEFORE INSERT OR UPDATE OR DELETE ON customer_general FOR EACH ROW EXECUTE FUNCTION catalogo_solo_lectura();
 
--- Fragmento mixto de stock: σ(store_id = suc) y π(store_id, product_id, balance)
-CREATE TABLE dbo.stock (
-    store_id      UNIQUEIDENTIFIER NOT NULL
-                  CONSTRAINT ck_stock_store CHECK (store_id = '00000000-0000-0000-0000-00000000000$(SUC)')
-                  CONSTRAINT fk_stock_store REFERENCES dbo.store(store_id),
-    product_id    UNIQUEIDENTIFIER NOT NULL CONSTRAINT fk_stock_product REFERENCES dbo.product(product_id),
-    balance       DECIMAL(10,2) NOT NULL CONSTRAINT ck_stock_balance CHECK (balance >= 0),
-    CONSTRAINT pk_stock PRIMARY KEY (store_id, product_id)
+-- Identidad del nodo (una sola fila): la usan las funciones de operación
+CREATE TABLE local_node (
+    id       boolean PRIMARY KEY DEFAULT true CHECK (id),
+    store_id uuid NOT NULL,
+    code     char(1) NOT NULL
+);
+INSERT INTO local_node (store_id, code) VALUES (:'store_id', :'code');
+
+/* ---------- Fragmentos horizontales ----------
+   Predicado de la sucursal:  store_id = :'store_id'
+   Se declara como CHECK en cada tabla: ninguna fila de otra sucursal puede
+   entrar, y Central lo usa para podar particiones remotas. */
+
+-- Fragmento de la fragmentación MIXTA de stock: σ(store_id = X) y π(store_id, product_id, balance)
+CREATE TABLE stock (
+    store_id   uuid NOT NULL CHECK (store_id = :'store_id'),
+    product_id uuid NOT NULL REFERENCES product(product_id),
+    balance    numeric(10,2) NOT NULL CHECK (balance >= 0),
+    PRIMARY KEY (store_id, product_id)
 );
 
-CREATE TABLE dbo.user_account (
-    user_id       UNIQUEIDENTIFIER NOT NULL CONSTRAINT df_user_id DEFAULT NEWSEQUENTIALID()
-                  CONSTRAINT pk_user_account PRIMARY KEY,
-    store_id      UNIQUEIDENTIFIER NOT NULL
-                  CONSTRAINT ck_user_store CHECK (store_id = '00000000-0000-0000-0000-00000000000$(SUC)')
-                  CONSTRAINT fk_user_store REFERENCES dbo.store(store_id),
-    username      NVARCHAR(40)  NOT NULL CONSTRAINT uq_user_username UNIQUE,
-    password_hash VARBINARY(32) NOT NULL,   -- SHA2_256(sal + contraseña); nunca texto plano
-    password_salt VARBINARY(16) NOT NULL
+CREATE TABLE user_account (
+    user_id       uuid PRIMARY KEY DEFAULT uuidv7(),
+    store_id      uuid NOT NULL CHECK (store_id = :'store_id'),
+    username      text NOT NULL UNIQUE,
+    password_hash text NOT NULL          -- crypt() con bcrypt; nunca texto plano
 );
 
-CREATE TABLE dbo.sale (
-    sale_id       UNIQUEIDENTIFIER NOT NULL CONSTRAINT df_sale_id DEFAULT NEWSEQUENTIALID()
-                  CONSTRAINT pk_sale PRIMARY KEY,
-    customer_id   UNIQUEIDENTIFIER NULL CONSTRAINT fk_sale_customer REFERENCES dbo.customer_general(customer_id),
-    store_id      UNIQUEIDENTIFIER NOT NULL
-                  CONSTRAINT ck_sale_store CHECK (store_id = '00000000-0000-0000-0000-00000000000$(SUC)')
-                  CONSTRAINT fk_sale_store REFERENCES dbo.store(store_id),
-    user_id       UNIQUEIDENTIFIER NOT NULL CONSTRAINT fk_sale_user REFERENCES dbo.user_account(user_id),
-    sale_when     DATETIMEOFFSET(0) NOT NULL CONSTRAINT df_sale_when DEFAULT SYSDATETIMEOFFSET()
+CREATE TABLE sale (
+    sale_id     uuid PRIMARY KEY DEFAULT uuidv7(),
+    customer_id uuid REFERENCES customer_general(customer_id),
+    store_id    uuid NOT NULL CHECK (store_id = :'store_id'),
+    user_id     uuid NOT NULL REFERENCES user_account(user_id),
+    sale_when   timestamptz NOT NULL DEFAULT now()
 );
 
--- Fragmentación horizontal DERIVADA: sale_detail ⋉ sale (sigue a su venta)
-CREATE TABLE dbo.sale_detail (
-    sale_detail_id UNIQUEIDENTIFIER NOT NULL CONSTRAINT df_sale_detail_id DEFAULT NEWSEQUENTIALID()
-                   CONSTRAINT pk_sale_detail PRIMARY KEY,
-    sale_id        UNIQUEIDENTIFIER NOT NULL CONSTRAINT fk_detail_sale REFERENCES dbo.sale(sale_id),
-    product_id     UNIQUEIDENTIFIER NOT NULL CONSTRAINT fk_detail_product REFERENCES dbo.product(product_id),
-    amount         DECIMAL(10,2) NOT NULL CONSTRAINT ck_detail_amount CHECK (amount > 0),
-    price          DECIMAL(12,2) NOT NULL CONSTRAINT ck_detail_price CHECK (price >= 0),  -- precio al momento de la venta
-    CONSTRAINT uq_detail_sale_product UNIQUE (sale_id, product_id)
+-- Fragmentación horizontal DERIVADA: sale_detail ⋉ sale (cada partida vive con su venta)
+CREATE TABLE sale_detail (
+    sale_detail_id uuid PRIMARY KEY DEFAULT uuidv7(),
+    sale_id        uuid NOT NULL REFERENCES sale(sale_id),
+    product_id     uuid NOT NULL REFERENCES product(product_id),
+    amount         numeric(10,2) NOT NULL CHECK (amount > 0),
+    price          numeric(12,2) NOT NULL CHECK (price >= 0),   -- precio vigente al vender
+    UNIQUE (sale_id, product_id)
 );
 
--- "return" es palabra reservada en T-SQL: la tabla se llama sale_return
-CREATE TABLE dbo.sale_return (
-    return_id     UNIQUEIDENTIFIER NOT NULL CONSTRAINT df_return_id DEFAULT NEWSEQUENTIALID()
-                  CONSTRAINT pk_sale_return PRIMARY KEY,
-    sale_id       UNIQUEIDENTIFIER NOT NULL CONSTRAINT fk_return_sale REFERENCES dbo.sale(sale_id),
-    user_id       UNIQUEIDENTIFIER NOT NULL CONSTRAINT fk_return_user REFERENCES dbo.user_account(user_id),
-    return_when   DATETIMEOFFSET(0) NOT NULL CONSTRAINT df_return_when DEFAULT SYSDATETIMEOFFSET()
+CREATE TABLE "return" (
+    return_id   uuid PRIMARY KEY DEFAULT uuidv7(),
+    sale_id     uuid NOT NULL REFERENCES sale(sale_id),
+    user_id     uuid NOT NULL REFERENCES user_account(user_id),
+    return_when timestamptz NOT NULL DEFAULT now()
 );
-CREATE TABLE dbo.return_detail (
-    return_detail_id UNIQUEIDENTIFIER NOT NULL CONSTRAINT df_return_detail_id DEFAULT NEWSEQUENTIALID()
-                     CONSTRAINT pk_return_detail PRIMARY KEY,
-    return_id        UNIQUEIDENTIFIER NOT NULL CONSTRAINT fk_rdetail_return REFERENCES dbo.sale_return(return_id),
-    sale_detail_id   UNIQUEIDENTIFIER NOT NULL CONSTRAINT fk_rdetail_detail REFERENCES dbo.sale_detail(sale_detail_id),
-    amount           DECIMAL(10,2) NOT NULL CONSTRAINT ck_rdetail_amount CHECK (amount > 0)
+CREATE TABLE return_detail (
+    return_detail_id uuid PRIMARY KEY DEFAULT uuidv7(),
+    return_id        uuid NOT NULL REFERENCES "return"(return_id),
+    sale_detail_id   uuid NOT NULL REFERENCES sale_detail(sale_detail_id),
+    amount           numeric(10,2) NOT NULL CHECK (amount > 0)
 );
 
-CREATE TABLE dbo.resupply (
-    resupply_id   UNIQUEIDENTIFIER NOT NULL CONSTRAINT df_resupply_id DEFAULT NEWSEQUENTIALID()
-                  CONSTRAINT pk_resupply PRIMARY KEY,
-    store_id      UNIQUEIDENTIFIER NOT NULL
-                  CONSTRAINT ck_resupply_store CHECK (store_id = '00000000-0000-0000-0000-00000000000$(SUC)')
-                  CONSTRAINT fk_resupply_store REFERENCES dbo.store(store_id),
-    product_id    UNIQUEIDENTIFIER NOT NULL CONSTRAINT fk_resupply_product REFERENCES dbo.product(product_id),
-    supplier_id   UNIQUEIDENTIFIER NOT NULL CONSTRAINT fk_resupply_supplier REFERENCES dbo.supplier(supplier_id),
-    resupply_when DATETIMEOFFSET(0) NOT NULL CONSTRAINT df_resupply_when DEFAULT SYSDATETIMEOFFSET(),
-    amount        DECIMAL(10,2) NOT NULL CONSTRAINT ck_resupply_amount CHECK (amount > 0)
+CREATE TABLE resupply (
+    resupply_id   uuid PRIMARY KEY DEFAULT uuidv7(),
+    store_id      uuid NOT NULL CHECK (store_id = :'store_id'),
+    product_id    uuid NOT NULL REFERENCES product(product_id),
+    supplier_id   uuid NOT NULL REFERENCES supplier(supplier_id),
+    resupply_when timestamptz NOT NULL DEFAULT now(),
+    amount        numeric(10,2) NOT NULL CHECK (amount > 0)
 );
-GO
+
+CREATE INDEX ON sale_detail (product_id);
+CREATE INDEX ON return_detail (sale_detail_id);
+CREATE INDEX ON resupply (product_id);

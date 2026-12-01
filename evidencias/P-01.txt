@@ -1,73 +1,65 @@
 P-01 · Insertar una venta en Sucursal A
-======================================================================
-Ejecutado: 2026-11-30 15:55:16
+========================================================================
+Ejecutado: 2026-11-30 20:03:46
 
->>> Existencias antes de la venta
+>>> Antes de la venta
 
-┌─ sucursala · SucursalA · 15:55:16
-│ SELECT p.sku, s.balance FROM dbo.stock s JOIN dbo.product p ON p.product_id = s.product_id
-│ WHERE p.sku IN ('ABR-001','BEB-002') ORDER BY p.sku;
-│ SELECT COUNT(*) AS ventas_en_fragmento_A FROM dbo.sale;
+┌─ sucursala · sucursal_a · 20:03:46.621
+│ SELECT p.sku, s.balance FROM stock s JOIN product p USING (product_id) WHERE p.sku IN ('ABR-001','BEB-002') ORDER BY 1;
+│ SELECT count(*) AS ventas_en_fragmento_a FROM sale;
 └─ resultado:
-sku balance
---- -------
-ABR-001 46.00
-BEB-002 34.00
+   sku   | balance 
+---------+---------
+ ABR-001 |   56.00
+ BEB-002 |   38.00
+(2 rows)
 
-(2 rows affected)
-ventas_en_fragmento_A
----------------------
-30
+ ventas_en_fragmento_a 
+-----------------------
+                    30
+(1 row)
 
-(1 rows affected)
 
->>> Venta: 2 x ABR-001 + 3 x BEB-002 a cliente con RFC LOVA900312AB1 (una sola transacción)
+>>> Venta: 2 × ABR-001 + 3 × BEB-002 a la clienta con RFC LOVA900312AB1 (una sola transacción)
 
-┌─ sucursala · SucursalA · 15:55:16
-│ DECLARE @id UNIQUEIDENTIFIER;
-│ EXEC dbo.sp_registrar_venta @username = 'cajero1.a',
-│      @items = N'[{"sku":"ABR-001","amount":2},{"sku":"BEB-002","amount":3}]',
-│      @rfc = 'LOVA900312AB1', @sale_id = @id OUTPUT;
-│ SELECT * FROM dbo.v_venta_total WHERE sale_id = @id;
-│ SELECT p.sku, d.amount, d.price FROM dbo.sale_detail d JOIN dbo.product p ON p.product_id = d.product_id WHERE d.sale_id = @id;
+┌─ sucursala · sucursal_a · 20:03:46.965
+│ SELECT * FROM registrar_venta('cajero1.a', '[{"sku":"ABR-001","amount":2},{"sku":"BEB-002","amount":3}]', 'LOVA900312AB1') \gset
+│ SELECT sale_id, store_id, username, cliente, total, partidas FROM v_venta_total WHERE sale_id = :'venta';
+│ SELECT p.sku, d.amount, d.price FROM sale_detail d JOIN product p USING (product_id) WHERE d.sale_id = :'venta';
 └─ resultado:
-sale_id total
-------- -----
-1045BAF8-2836-43BD-8D51-ABFD31CD2E65 179.0000
-sale_id store_id sale_when username cliente total partidas
-------- -------- --------- -------- ------- ----- --------
-1045BAF8-2836-43BD-8D51-ABFD31CD2E65 00000000-0000-0000-0000-00000000000A 2026-11-30 22:55:17 +00:00 cajero1.a Ana López Valdez 179.0000 2
+               sale_id                |               store_id               | username  |     cliente      |  total   | partidas 
+--------------------------------------+--------------------------------------+-----------+------------------+----------+----------
+ 01a22f8e-f34b-77ea-a3ff-d99fcad6be0e | 00000000-0000-0000-0000-00000000000a | cajero1.a | Ana López Valdez | 179.0000 |        2
+(1 row)
 
-(1 rows affected)
-sku amount price
---- ------ -----
-ABR-001 2.00 32.50
-BEB-002 3.00 38.00
+   sku   | amount | price 
+---------+--------+-------
+ ABR-001 |   2.00 | 32.50
+ BEB-002 |   3.00 | 38.00
+(2 rows)
 
-(2 rows affected)
 
->>> Existencias después: ABR-001 bajó 2 y BEB-002 bajó 3; la venta está en el fragmento de A
+>>> Después: ABR-001 bajó 2, BEB-002 bajó 3 y la venta está en el fragmento de A
 
-┌─ sucursala · SucursalA · 15:55:16
-│ SELECT p.sku, s.balance FROM dbo.stock s JOIN dbo.product p ON p.product_id = s.product_id
-│ WHERE p.sku IN ('ABR-001','BEB-002') ORDER BY p.sku;
-│ SELECT COUNT(*) AS ventas_en_fragmento_A FROM dbo.sale;
-│ SELECT sku, diferencia FROM dbo.v_auditoria_stock WHERE sku IN ('ABR-001','BEB-002');
+┌─ sucursala · sucursal_a · 20:03:47.344
+│ SELECT p.sku, s.balance FROM stock s JOIN product p USING (product_id) WHERE p.sku IN ('ABR-001','BEB-002') ORDER BY 1;
+│ SELECT count(*) AS ventas_en_fragmento_a FROM sale;
+│ SELECT sku, entradas, vendido, balance, diferencia FROM v_auditoria_stock WHERE sku IN ('ABR-001','BEB-002');
 └─ resultado:
-sku balance
---- -------
-ABR-001 44.00
-BEB-002 31.00
+   sku   | balance 
+---------+---------
+ ABR-001 |   54.00
+ BEB-002 |   35.00
+(2 rows)
 
-(2 rows affected)
-ventas_en_fragmento_A
----------------------
-31
+ ventas_en_fragmento_a 
+-----------------------
+                    31
+(1 row)
 
-(1 rows affected)
-sku diferencia
---- ----------
-ABR-001 .00
-BEB-002 .00
+   sku   | entradas | vendido | balance | diferencia 
+---------+----------+---------+---------+------------
+ ABR-001 |    63.00 |    9.00 |   54.00 |       0.00
+ BEB-002 |    44.00 |    9.00 |   35.00 |       0.00
+(2 rows)
 
-(2 rows affected)

@@ -1,155 +1,164 @@
 P-08 · Restablecer la comunicación
-======================================================================
-Ejecutado: 2026-11-30 15:56:53
+========================================================================
+Ejecutado: 2026-11-30 20:04:18
 $ podman network connect bdd-red sucursalb
-reconectado 15:56:54
+reconectado a las 20:04:18
 
->>> Esperando a que el agente de distribución reintente (reintento cada 60 s)…
+>>> Sincronización automática después de ~14 s, sin intervención manual
 
->>> 1) El cambio de precio pendiente llegó a B sin intervención manual
+>>> 1) El cambio pendiente llegó a B
 
-┌─ sucursalb · SucursalB · 16:02:05
-│ SELECT sku, price FROM dbo.product WHERE sku = 'LAC-001';
+┌─ sucursalb · sucursal_b · 20:04:36.322
+│ SELECT sku, price FROM product WHERE sku = 'LAC-001';
+│ SELECT subname, received_lsn, latest_end_time FROM pg_stat_subscription WHERE relid IS NULL;
 └─ resultado:
-sku price
---- -----
-LAC-001 28.50
+   sku   | price 
+---------+-------
+ LAC-001 | 30.00
+(1 row)
 
-(1 rows affected)
+    subname     | received_lsn |       latest_end_time        
+----------------+--------------+------------------------------
+ sub_catalogo_b | 0/1C44FA0    | 2026-11-30 20:04:35.16619-07
+(1 row)
 
-┌─ distribuidor · distribution · 16:02:06
-│ EXEC sp_replmonitorsubscriptionpendingcmds @publisher = N'CENTRAL', @publisher_db = N'CadenaCentral', @publication = N'pub_catalogo',
-│      @subscriber = N'SUCURSALB', @subscriber_db = N'SucursalB', @subscription_type = 0;
-│ SELECT TOP 5 h.time, LEFT(h.comments, 160) AS comments
-│ FROM dbo.MSdistribution_history h JOIN dbo.MSdistribution_agents a ON a.id = h.agent_id
-│ WHERE a.subscriber_db = 'SucursalB' ORDER BY h.time DESC;
+
+┌─ distribuidor · distribucion · 20:04:36.584
+│ SELECT slot_name, active, pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), confirmed_flush_lsn)) AS pendiente_por_entregar
+│ FROM pg_replication_slots ORDER BY 1;
 └─ resultado:
-pendingcmdcount estimatedprocesstime
---------------- --------------------
-1 0
-time comments
----- --------
-2026-11-30 22:55:24.733 3 transaction(s) with 3 command(s) were delivered.
-2026-11-30 22:52:47.483 Delivered snapshot from the 'unc\CENTRAL_CADENACENTRAL_PUB_CATALOGO\20261130225229\' sub-folder in 1201 milliseconds
-2026-11-30 22:52:47.467 Bulk copied data into table 'customer_general' (15 rows)
-2026-11-30 22:52:47.443 Bulk copying data into table 'customer_general'
-2026-11-30 22:52:47.433 Bulk copied data into table 'product' (20 rows)
+   slot_name    | active | pendiente_por_entregar 
+----------------+--------+------------------------
+ sub_catalogo_a | t      | 0 bytes
+ sub_catalogo_b | t      | 0 bytes
+(2 rows)
 
-(5 rows affected)
 
->>> 2) Consultas en vivo vuelven a funcionar; la consolidación recupera la venta hecha durante la partición
+>>> 2) Las consultas en vivo vuelven a funcionar y la consolidación recupera la venta hecha durante la partición
 
-┌─ central · CadenaCentral · 16:02:06
-│ SELECT COALESCE(sucursal, 'TOTAL') AS sucursal, SUM(ventas) AS ventas, SUM(importe) AS importe FROM dbo.v_reporte_ventas GROUP BY ROLLUP(sucursal);
-│ EXEC dbo.sp_consolidar_ventas;
-│ SELECT COALESCE(sucursal, 'TOTAL') AS sucursal, SUM(ventas) AS ventas, SUM(importe) AS importe FROM dbo.v_reporte_ventas_local GROUP BY ROLLUP(sucursal);
-│ SELECT TOP 6 cuando, sucursal, resultado FROM dbo.rep_bitacora ORDER BY id DESC;
+┌─ central · cadena_central · 20:04:36.918
+│ SELECT * FROM consolidar_ventas();
+│ SELECT coalesce(sucursal::text, 'TOTAL') AS sucursal, sum(ventas) AS ventas, sum(importe) AS importe
+│ FROM v_reporte_ventas GROUP BY ROLLUP (sucursal) ORDER BY 1;
+│ SELECT coalesce(sucursal::text, 'TOTAL') AS sucursal, sum(ventas) AS ventas, sum(importe) AS importe
+│ FROM v_reporte_ventas_local GROUP BY ROLLUP (sucursal) ORDER BY 1;
+│ SELECT cuando, sucursal, resultado FROM rep_bitacora ORDER BY id DESC LIMIT 6;
 └─ resultado:
-sucursal ventas importe
--------- ------ -------
-A 35 6141.3000
-B 31 5648.7000
-TOTAL 66 11790.0000
+ sucursal |            resultado             
+----------+----------------------------------
+ A        | OK: 0 ventas y 0 partidas nuevas
+ B        | OK: 1 ventas y 1 partidas nuevas
+(2 rows)
 
-(3 rows affected)
-sucursal resultado
--------- ---------
-A OK: 1 ventas y 1 partidas nuevas
-sucursal resultado
--------- ---------
-B OK: 0 ventas y 0 partidas nuevas
-sucursal ventas importe
--------- ------ -------
-A 35 6141.3000
-B 31 5648.7000
-TOTAL 66 11790.0000
+ sucursal | ventas |  importe   
+----------+--------+------------
+ A        |     36 |  6133.8000
+ B        |     32 |  4431.7000
+ TOTAL    |     68 | 10565.5000
+(3 rows)
 
-(3 rows affected)
-cuando sucursal resultado
------- -------- ---------
-2026-11-30 23:02:07 +00:00 B OK: 0 ventas y 0 partidas nuevas
-2026-11-30 23:02:07 +00:00 A OK: 1 ventas y 1 partidas nuevas
-2026-11-30 22:56:54 +00:00 B ERROR 2: Named Pipes Provider: Could not open a connection to SQL Server [2]. 
-2026-11-30 22:56:49 +00:00 A OK: 3 ventas y 3 partidas nuevas
-2026-11-30 22:55:21 +00:00 B OK: 1 ventas y 2 partidas nuevas
-2026-11-30 22:55:21 +00:00 A OK: 1 ventas y 2 partidas nuevas
+ sucursal | ventas |  importe   
+----------+--------+------------
+ A        |     36 |  6133.8000
+ B        |     32 |  4431.7000
+ TOTAL    |     68 | 10565.5000
+(3 rows)
 
-(6 rows affected)
+            cuando             | sucursal |                    resultado                     
+-------------------------------+----------+--------------------------------------------------
+ 2026-11-30 20:04:37.214877-07 | B        | OK: 1 ventas y 1 partidas nuevas
+ 2026-11-30 20:04:37.214877-07 | A        | OK: 0 ventas y 0 partidas nuevas
+ 2026-11-30 20:04:18.07857-07  | B        | ERROR 08001: could not connect to server "suc_b"
+ 2026-11-30 20:04:18.07857-07  | A        | OK: 5 ventas y 5 partidas nuevas
+ 2026-11-30 20:03:50.517676-07 | B        | OK: 1 ventas y 2 partidas nuevas
+ 2026-11-30 20:03:50.517676-07 | A        | OK: 1 ventas y 2 partidas nuevas
+(6 rows)
 
->>> 3) Verificación de integridad: catálogo igual en los tres nodos (suma de verificación)
 
-┌─ central · CadenaCentral · 16:02:07
-│ SELECT COUNT(*) AS productos, CHECKSUM_AGG(CHECKSUM(product_id, sku, name, supplier_id, price)) AS checksum_product,
-│        (SELECT CHECKSUM_AGG(CHECKSUM(*)) FROM dbo.customer_general) AS checksum_customer
-│ FROM dbo.product;
+>>> 3) Integridad: el catálogo es idéntico en los cuatro nodos (huella MD5 de cada tabla)
+
+┌─ central · cadena_central · 20:04:37.370
+│ SELECT (SELECT count(*) FROM product) AS productos,
+│        (SELECT md5(string_agg(t::text, '|' ORDER BY product_id))  FROM product t)          AS md5_product,
+│        (SELECT md5(string_agg(t::text, '|' ORDER BY supplier_id)) FROM supplier t)         AS md5_supplier,
+│        (SELECT md5(string_agg(t::text, '|' ORDER BY store_id))    FROM store t)            AS md5_store,
+│        (SELECT md5(string_agg(t::text, '|' ORDER BY customer_id)) FROM customer_general t) AS md5_customer;
 └─ resultado:
-productos checksum_product checksum_customer
---------- ---------------- -----------------
-21 1945646810 1693970054
+ productos |           md5_product            |           md5_supplier           |            md5_store             |           md5_customer           
+-----------+----------------------------------+----------------------------------+----------------------------------+----------------------------------
+        21 | ac7e3e6808e65ce5184149d902f10c43 | c7c5f27259a001f7f573265cb96116eb | 6f451b614441173dbfb06affe98e426b | db4a37aceebe0c18cd5da09565d4ac4c
+(1 row)
 
-(1 rows affected)
 
-┌─ sucursala · SucursalA · 16:02:07
-│ SELECT COUNT(*) AS productos, CHECKSUM_AGG(CHECKSUM(product_id, sku, name, supplier_id, price)) AS checksum_product,
-│        (SELECT CHECKSUM_AGG(CHECKSUM(*)) FROM dbo.customer_general) AS checksum_customer
-│ FROM dbo.product;
+┌─ distribuidor · distribucion · 20:04:37.686
+│ SELECT (SELECT count(*) FROM product) AS productos,
+│        (SELECT md5(string_agg(t::text, '|' ORDER BY product_id))  FROM product t)          AS md5_product,
+│        (SELECT md5(string_agg(t::text, '|' ORDER BY supplier_id)) FROM supplier t)         AS md5_supplier,
+│        (SELECT md5(string_agg(t::text, '|' ORDER BY store_id))    FROM store t)            AS md5_store,
+│        (SELECT md5(string_agg(t::text, '|' ORDER BY customer_id)) FROM customer_general t) AS md5_customer;
 └─ resultado:
-productos checksum_product checksum_customer
---------- ---------------- -----------------
-21 1945646810 1693970054
+ productos |           md5_product            |           md5_supplier           |            md5_store             |           md5_customer           
+-----------+----------------------------------+----------------------------------+----------------------------------+----------------------------------
+        21 | ac7e3e6808e65ce5184149d902f10c43 | c7c5f27259a001f7f573265cb96116eb | 6f451b614441173dbfb06affe98e426b | db4a37aceebe0c18cd5da09565d4ac4c
+(1 row)
 
-(1 rows affected)
 
-┌─ sucursalb · SucursalB · 16:02:07
-│ SELECT COUNT(*) AS productos, CHECKSUM_AGG(CHECKSUM(product_id, sku, name, supplier_id, price)) AS checksum_product,
-│        (SELECT CHECKSUM_AGG(CHECKSUM(*)) FROM dbo.customer_general) AS checksum_customer
-│ FROM dbo.product;
+┌─ sucursala · sucursal_a · 20:04:37.991
+│ SELECT (SELECT count(*) FROM product) AS productos,
+│        (SELECT md5(string_agg(t::text, '|' ORDER BY product_id))  FROM product t)          AS md5_product,
+│        (SELECT md5(string_agg(t::text, '|' ORDER BY supplier_id)) FROM supplier t)         AS md5_supplier,
+│        (SELECT md5(string_agg(t::text, '|' ORDER BY store_id))    FROM store t)            AS md5_store,
+│        (SELECT md5(string_agg(t::text, '|' ORDER BY customer_id)) FROM customer_general t) AS md5_customer;
 └─ resultado:
-productos checksum_product checksum_customer
---------- ---------------- -----------------
-21 561407223 1693970054
+ productos |           md5_product            |           md5_supplier           |            md5_store             |           md5_customer           
+-----------+----------------------------------+----------------------------------+----------------------------------+----------------------------------
+        21 | ac7e3e6808e65ce5184149d902f10c43 | c7c5f27259a001f7f573265cb96116eb | 6f451b614441173dbfb06affe98e426b | db4a37aceebe0c18cd5da09565d4ac4c
+(1 row)
 
-(1 rows affected)
 
->>> 4) Validación oficial de replicación (filas y suma de verificación por artículo)
-
-┌─ central · CadenaCentral · 16:02:08
-│ EXEC sp_publication_validation @publication = N'pub_catalogo', @rowcount_only = 2;
+┌─ sucursalb · sucursal_b · 20:04:38.306
+│ SELECT (SELECT count(*) FROM product) AS productos,
+│        (SELECT md5(string_agg(t::text, '|' ORDER BY product_id))  FROM product t)          AS md5_product,
+│        (SELECT md5(string_agg(t::text, '|' ORDER BY supplier_id)) FROM supplier t)         AS md5_supplier,
+│        (SELECT md5(string_agg(t::text, '|' ORDER BY store_id))    FROM store t)            AS md5_store,
+│        (SELECT md5(string_agg(t::text, '|' ORDER BY customer_id)) FROM customer_general t) AS md5_customer;
 └─ resultado:
-Generated expected rowcount value of 5 and expected checksum value of -1303573365 for supplier.
-Generated expected rowcount value of 2 and expected checksum value of -1826864285 for store.
-Generated expected rowcount value of 21 and expected checksum value of -183232221 for product.
-Generated expected rowcount value of 15 and expected checksum value of -4821811001 for customer_general.
+ productos |           md5_product            |           md5_supplier           |            md5_store             |           md5_customer           
+-----------+----------------------------------+----------------------------------+----------------------------------+----------------------------------
+        21 | ac7e3e6808e65ce5184149d902f10c43 | c7c5f27259a001f7f573265cb96116eb | 6f451b614441173dbfb06affe98e426b | db4a37aceebe0c18cd5da09565d4ac4c
+(1 row)
 
-┌─ distribuidor · distribution · 16:02:28
-│ SELECT TOP 10 a.subscriber_db, LEFT(h.comments, 150) AS comments
-│ FROM dbo.MSdistribution_history h JOIN dbo.MSdistribution_agents a ON a.id = h.agent_id
-│ WHERE h.comments LIKE '%validat%' ORDER BY h.time DESC;
+
+>>> 4) Integridad de los fragmentos: copias de Central = datos de cada sucursal
+
+┌─ central · cadena_central · 20:04:38.589
+│ SELECT s.code AS sucursal,
+│        (SELECT count(*) FROM rep_sale r WHERE r.store_id = s.store_id) AS ventas_copiadas,
+│        (SELECT count(*) FROM global.sale g WHERE g.store_id = s.store_id) AS ventas_en_sucursal
+│ FROM store s ORDER BY 1;
 └─ resultado:
-subscriber_db comments
-------------- --------
-SucursalA Table 'customer_general' passed rowcount (15) and checksum validation. Checksum is not compared for any text or image columns.
-SucursalA Table 'product' passed rowcount (21) and checksum validation. Checksum is not compared for any text or image columns.
-SucursalA Table 'store' passed rowcount (2) and checksum validation. Checksum is not compared for any text or image columns.
-SucursalA Table 'supplier' passed rowcount (5) and checksum validation. Checksum is not compared for any text or image columns.
+ sucursal | ventas_copiadas | ventas_en_sucursal 
+----------+-----------------+--------------------
+ A        |              36 |                 36
+ B        |              32 |                 32
+(2 rows)
 
-(4 rows affected)
 
->>> 5) Auditoría de inventario en ambas sucursales (diferencias distintas de 0)
+>>> 5) Auditoría de inventario (solo filas con diferencia distinta de 0)
 
-┌─ sucursala · SucursalA · 16:02:28
-│ SELECT sku, balance, esperado, diferencia FROM dbo.v_auditoria_stock WHERE diferencia <> 0;
+┌─ sucursala · sucursal_a · 20:04:38.999
+│ SELECT sku, balance, esperado, diferencia FROM v_auditoria_stock WHERE diferencia <> 0;
 └─ resultado:
-sku balance esperado diferencia
---- ------- -------- ----------
-LAC-002 .00 -1.00 1.00
+   sku   | balance | esperado | diferencia 
+---------+---------+----------+------------
+ LAC-002 |    0.00 |    -1.00 |       1.00
+(1 row)
 
-(1 rows affected)
 
-┌─ sucursalb · SucursalB · 16:02:29
-│ SELECT sku, balance, esperado, diferencia FROM dbo.v_auditoria_stock WHERE diferencia <> 0;
+┌─ sucursalb · sucursal_b · 20:04:39.364
+│ SELECT sku, balance, esperado, diferencia FROM v_auditoria_stock WHERE diferencia <> 0;
 └─ resultado:
-sku balance esperado diferencia
---- ------- -------- ----------
+ sku | balance | esperado | diferencia 
+-----+---------+----------+------------
+(0 rows)
 
-(0 rows affected)

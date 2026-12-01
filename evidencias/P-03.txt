@@ -1,99 +1,104 @@
 P-03 · Consultar ventas consolidadas
-======================================================================
-Ejecutado: 2026-11-30 15:55:18
+========================================================================
+Ejecutado: 2026-11-30 20:03:48
 
->>> Conteo en cada nodo (consulta local)
+>>> Totales de cada sucursal consultados localmente
 
-┌─ sucursala · SucursalA · 15:55:18
-│ SELECT COUNT(*) AS ventas, SUM(total) AS importe FROM dbo.v_venta_total;
+┌─ sucursala · sucursal_a · 20:03:48.909
+│ SELECT count(*) AS ventas, sum(total) AS importe FROM v_venta_total;
 └─ resultado:
-ventas importe
------- -------
-31 5895.3000
+ ventas |  importe  
+--------+-----------
+     31 | 5815.8000
+(1 row)
 
-(1 rows affected)
 
-┌─ sucursalb · SucursalB · 15:55:18
-│ SELECT COUNT(*) AS ventas, SUM(total) AS importe FROM dbo.v_venta_total;
+┌─ sucursalb · sucursal_b · 20:03:49.226
+│ SELECT count(*) AS ventas, sum(total) AS importe FROM v_venta_total;
 └─ resultado:
-ventas importe
------- -------
-31 5648.7000
+ ventas |  importe  
+--------+-----------
+     31 | 4317.7000
+(1 row)
 
-(1 rows affected)
 
->>> Reporte consolidado en vivo desde Central (servidores vinculados)
+>>> Reporte consolidado EN VIVO desde Central (postgres_fdw)
 
-┌─ central · CadenaCentral · 15:55:19
-│ SELECT ISNULL(sucursal, 'TOTAL') AS sucursal, SUM(ventas) AS ventas, SUM(unidades) AS unidades, SUM(importe) AS importe
-│ FROM dbo.v_reporte_ventas GROUP BY ROLLUP(sucursal);
-│ -- Sin duplicados: cada sale_id aparece una sola vez en la unión
-│ SELECT COUNT(*) AS filas, COUNT(DISTINCT sale_id) AS ventas_distintas FROM dbo.v_sale;
+┌─ central · cadena_central · 20:03:49.601
+│ SELECT coalesce(sucursal::text, 'TOTAL') AS sucursal, sum(ventas) AS ventas, sum(unidades) AS unidades, sum(importe) AS importe
+│ FROM v_reporte_ventas GROUP BY ROLLUP (sucursal) ORDER BY 1;
+│ -- Sin duplicados: cada sale_id aparece una sola vez en la unión de fragmentos
+│ SELECT count(*) AS filas, count(DISTINCT sale_id) AS ventas_distintas FROM global.sale;
 │ -- Top 5 productos de la cadena
-│ SELECT TOP 5 p.sku, p.name, SUM(d.amount) AS unidades, SUM(d.amount * d.price) AS importe
-│ FROM dbo.v_sale_detail d JOIN dbo.product p ON p.product_id = d.product_id
-│ GROUP BY p.sku, p.name ORDER BY importe DESC;
+│ SELECT p.sku, p.name, sum(d.amount) AS unidades, sum(d.amount * d.price) AS importe
+│ FROM global.sale_detail d JOIN product p USING (product_id)
+│ GROUP BY p.sku, p.name ORDER BY importe DESC LIMIT 5;
 └─ resultado:
-sucursal ventas unidades importe
--------- ------ -------- -------
-A 31 154.00 5895.3000
-B 31 150.00 5648.7000
-T 62 304.00 11544.0000
+ sucursal | ventas | unidades |  importe   
+----------+--------+----------+------------
+ A        |     31 |   151.00 |  5815.8000
+ B        |     31 |   122.00 |  4317.7000
+ TOTAL    |     62 |   273.00 | 10133.5000
+(3 rows)
 
-(3 rows affected)
-filas ventas_distintas
------ ----------------
-62 62
+ filas | ventas_distintas 
+-------+------------------
+    62 |               62
+(1 row)
 
-(1 rows affected)
-sku name unidades importe
---- ---- -------- -------
-ABR-007 Café soluble 200 g 21.00 2499.0000
-LIM-001 Detergente en polvo 1 kg 24.00 1296.0000
-BEB-002 Refresco de cola 2 L 27.00 1026.0000
-LIM-003 Jabón de barra 400 g 32.00 800.0000
-LIM-004 Papel higiénico 4 rollos 17.00 678.3000
+   sku   |           name           | unidades |  importe  
+---------+--------------------------+----------+-----------
+ ABR-007 | Café soluble 200 g       |    14.00 | 1666.0000
+ BEB-002 | Refresco de cola 2 L     |    28.00 | 1064.0000
+ LAC-003 | Yogur natural 1 kg       |    21.00 | 1029.0000
+ LIM-001 | Detergente en polvo 1 kg |    18.00 |  972.0000
+ ABR-002 | Frijol azufrado 1 kg     |    15.00 |  675.0000
+(5 rows)
 
-(5 rows affected)
 
->>> Plan: al filtrar por sucursal, solo se consulta el nodo que corresponde (CHECK del fragmento)
+>>> Plan de ejecución: sin filtro consulta ambas sucursales; con filtro por store_id solo una (poda de particiones)
 
-┌─ central · CadenaCentral · 15:55:20
-│ SET STATISTICS PROFILE ON;
-│ SELECT COUNT(*) FROM dbo.v_sale WHERE store_id = '00000000-0000-0000-0000-00000000000A';
-│ SET STATISTICS PROFILE OFF;
+┌─ central · cadena_central · 20:03:49.941
+│ EXPLAIN (VERBOSE, COSTS OFF) SELECT count(*) FROM global.sale;
+│ EXPLAIN (VERBOSE, COSTS OFF) SELECT count(*) FROM global.sale WHERE store_id = '00000000-0000-0000-0000-00000000000a';
 └─ resultado:
- 
--
-31
+                       QUERY PLAN                       
+--------------------------------------------------------
+ Aggregate
+   Output: count(*)
+   ->  Append
+         ->  Foreign Scan on global.sale_a sale_1
+               Remote SQL: SELECT NULL FROM public.sale
+         ->  Foreign Scan on global.sale_b sale_2
+               Remote SQL: SELECT NULL FROM public.sale
+(7 rows)
 
-(1 rows affected)
-Rows Executes StmtText StmtId NodeId Parent PhysicalOp LogicalOp Argument DefinedValues EstimateRows EstimateIO EstimateCPU AvgRowSize TotalSubtreeCost OutputList Warnings Type Parallel EstimateExecutions
----- -------- -------- ------ ------ ------ ---------- --------- -------- ------------- ------------ ---------- ----------- ---------- ---------------- ---------- -------- ---- -------- ------------------
-1 1 SELECT COUNT(*) FROM [dbo].[v_sale] WHERE [store_id]=@1 1 1 0 NULL NULL NULL NULL 1.0 NULL NULL NULL 2.0355534E-2 NULL NULL SELECT 0 NULL
-0 0   |--Compute Scalar(DEFINE:([Expr1011]=CONVERT_IMPLICIT(int,[Expr1021],0))) 1 2 1 Compute Scalar Compute Scalar DEFINE:([Expr1011]=CONVERT_IMPLICIT(int,[Expr1021],0)) [Expr1011]=CONVERT_IMPLICIT(int,[Expr1021],0) 1.0 0.0 0.0 11 2.0355534E-2 [Expr1011] NULL PLAN_ROW 0 1.0
-1 1        |--Stream Aggregate(DEFINE:([Expr1021]=Count(*))) 1 3 2 Stream Aggregate Aggregate NULL [Expr1021]=Count(*) 1.0 0.0 0.0000191 11 2.0355534E-2 [Expr1021] NULL PLAN_ROW 0 1.0
-31 1             |--Remote Query(SOURCE:(SUC_A), QUERY:(SELECT 1 FROM "SucursalA"."dbo"."sale" "Tbl1002" WHERE "Tbl1002"."store_id"={guid'00000000-0000-0000-0000-00000000000A'})) 1 5 3 Remote Query Remote Query SOURCE:(SUC_A), QUERY:(SELECT 1 FROM "SucursalA"."dbo"."sale" "Tbl1002" WHERE "Tbl1002"."store_id"={guid'00000000-0000-0000-0000-00000000000A'}) NULL 31.0 0.0 2.0333333E-2 9 2.0333333E-2 NULL NULL PLAN_ROW 0 1.0
+                                                  QUERY PLAN                                                  
+--------------------------------------------------------------------------------------------------------------
+ Aggregate
+   Output: count(*)
+   ->  Foreign Scan on global.sale_a sale
+         Remote SQL: SELECT NULL FROM public.sale WHERE ((store_id = '00000000-0000-0000-0000-00000000000a'))
+(4 rows)
 
-(4 rows affected)
 
->>> Consolidación a tablas de reporte en Central y comparación
+>>> Consolidación en tablas locales de Central y comparación con el reporte en vivo
 
-┌─ central · CadenaCentral · 15:55:20
-│ EXEC dbo.sp_consolidar_ventas;
-│ SELECT ISNULL(sucursal, 'TOTAL') AS sucursal, SUM(ventas) AS ventas, SUM(importe) AS importe
-│ FROM dbo.v_reporte_ventas_local GROUP BY ROLLUP(sucursal);
+┌─ central · cadena_central · 20:03:50.242
+│ SELECT * FROM consolidar_ventas();
+│ SELECT coalesce(sucursal::text, 'TOTAL') AS sucursal, sum(ventas) AS ventas, sum(importe) AS importe
+│ FROM v_reporte_ventas_local GROUP BY ROLLUP (sucursal) ORDER BY 1;
 └─ resultado:
-sucursal resultado
--------- ---------
-A OK: 1 ventas y 2 partidas nuevas
-sucursal resultado
--------- ---------
-B OK: 1 ventas y 2 partidas nuevas
-sucursal ventas importe
--------- ------ -------
-A 31 5895.3000
-B 31 5648.7000
-T 62 11544.0000
+ sucursal |            resultado             
+----------+----------------------------------
+ A        | OK: 1 ventas y 2 partidas nuevas
+ B        | OK: 1 ventas y 2 partidas nuevas
+(2 rows)
 
-(3 rows affected)
+ sucursal | ventas |  importe   
+----------+--------+------------
+ A        |     31 |  5815.8000
+ B        |     31 |  4317.7000
+ TOTAL    |     62 | 10133.5000
+(3 rows)
+

@@ -1,88 +1,142 @@
-P-06 · Operaciones concurrentes sobre existencias limitadas (LAC-002)
-======================================================================
-Ejecutado: 2026-11-30 15:55:51
+P-06 · Operaciones concurrentes sobre existencias limitadas (LAC-002 en Sucursal A)
+========================================================================
+Ejecutado: 2026-11-30 20:03:56
 
->>> Estado inicial en Sucursal A: 1 unidad de LAC-002
+>>> Estado inicial: 1 unidad
 
-┌─ sucursala · SucursalA · 15:55:51
-│ SELECT sku, balance, vendido, diferencia FROM dbo.v_auditoria_stock WHERE sku = 'LAC-002';
+┌─ sucursala · sucursal_a · 20:03:56.028
+│ SELECT sku, entradas, vendido, balance, diferencia FROM v_auditoria_stock WHERE sku = 'LAC-002';
 └─ resultado:
-sku balance vendido diferencia
---- ------- ------- ----------
-LAC-002 1.00 .00 .00
+   sku   | entradas | vendido | balance | diferencia 
+---------+----------+---------+---------+------------
+ LAC-002 |     1.00 |       0 |    1.00 |       0.00
+(1 row)
 
-(1 rows affected)
 
->>> Caso 1 · procedimiento INGENUO (lee, espera 3 s, escribe): dos cajas venden 1 unidad al mismo tiempo
+>>> Caso 1 · venta_ingenua (lee sin bloquear, espera 3 s, escribe): dos cajas venden 1 unidad a la vez
 
-┌─ sucursala · SucursalA · 15:55:51
-│ EXEC dbo.sp_venta_ingenua 'cajero1.a', 'LAC-002', 1, 3000;
+┌─ sucursala · sucursal_a · 20:03:56.401
+│ SELECT * FROM venta_ingenua('cajero1.a', 'LAC-002', 1, 3000);
 └─ resultado:
-sale_id saldo_leido saldo_escrito
-------- ----------- -------------
-3E4A1D9A-57D0-4487-A4A6-B102BAFDCEC5 1.00 .00
+                venta                 | saldo_leido | saldo_escrito 
+--------------------------------------+-------------+---------------
+ 01a22f8f-23a3-7194-a210-a1b65b96c39e |        1.00 |          0.00
+(1 row)
 
-┌─ sucursala · SucursalA · 15:55:51
-│ EXEC dbo.sp_venta_ingenua 'cajero2.a', 'LAC-002', 1, 3000;
+
+┌─ sucursala · sucursal_a · 20:03:56.905
+│ SELECT * FROM venta_ingenua('cajero2.a', 'LAC-002', 1, 3000);
 └─ resultado:
-sale_id saldo_leido saldo_escrito
-------- ----------- -------------
-855E55A9-DE0D-4E08-87BC-BACBF66F0459 1.00 .00
+                venta                 | saldo_leido | saldo_escrito 
+--------------------------------------+-------------+---------------
+ 01a22f8f-2640-7a4e-a8eb-89acf673ee82 |        1.00 |          0.00
+(1 row)
 
->>> Resultado: ambas ventas pasaron, se vendieron 2 unidades de 1 (actualización perdida)
 
-┌─ sucursala · SucursalA · 15:55:55
-│ SELECT sku, balance, entradas, vendido, esperado, diferencia FROM dbo.v_auditoria_stock WHERE sku = 'LAC-002';
+>>> Resultado: las dos ventas pasaron; se vendieron 2 unidades de 1 (actualización perdida, diferencia = 1)
+
+┌─ sucursala · sucursal_a · 20:04:00.385
+│ SELECT sku, entradas, vendido, esperado, balance, diferencia FROM v_auditoria_stock WHERE sku = 'LAC-002';
 └─ resultado:
-sku balance entradas vendido esperado diferencia
---- ------- -------- ------- -------- ----------
-LAC-002 .00 1.00 2.00 -1.00 1.00
+   sku   | entradas | vendido | esperado | balance | diferencia 
+---------+----------+---------+----------+---------+------------
+ LAC-002 |     1.00 |    2.00 |    -1.00 |    0.00 |       1.00
+(1 row)
 
-(1 rows affected)
 
->>> Se corrige con un reabasto de 1 unidad para repetir el escenario con el procedimiento correcto
+>>> Se repone 1 unidad para repetir el escenario con la función correcta (la diferencia queda como evidencia)
 
-┌─ sucursala · SucursalA · 15:55:55
-│ EXEC dbo.sp_reabastecer 'LAC-002', 1;
-│ SELECT sku, balance FROM dbo.v_auditoria_stock WHERE sku = 'LAC-002';
+┌─ sucursala · sucursal_a · 20:04:00.650
+│ SELECT reabastecer('LAC-002', 1);
+│ SELECT sku, balance, diferencia FROM v_auditoria_stock WHERE sku = 'LAC-002';
 └─ resultado:
-sku balance
---- -------
-LAC-002 1.00
+ reabastecer 
+-------------
+ 
+(1 row)
 
-(1 rows affected)
+   sku   | balance | diferencia 
+---------+---------+------------
+ LAC-002 |    1.00 |       1.00
+(1 row)
 
->>> Caso 2 · sp_registrar_venta (UPDATE condicionado con UPDLOCK): la primera mantiene la transacción 3 s
 
-┌─ sucursala · SucursalA · 15:55:55
-│ EXEC dbo.sp_registrar_venta @username = 'cajero1.a', @items = N'[{"sku":"LAC-002","amount":1}]', @demora_ms = 3000;
+>>> Caso 2 · registrar_venta (SELECT … FOR UPDATE + UPDATE condicionado): la primera retiene la transacción 3 s
+
+┌─ sucursala · sucursal_a · 20:04:01.019
+│ \timing on
+│ SELECT * FROM registrar_venta('cajero1.a', '[{"sku":"LAC-002","amount":1}]', NULL, 3000);
 └─ resultado:
-sale_id total
-------- -----
-1990617B-90EE-415E-A096-6947DE7C5532 72.0000
+Timing is on.
+                venta                 |  total  
+--------------------------------------+---------
+ 01a22f8f-2a6f-7aad-ab99-e81bfbdee984 | 72.0000
+(1 row)
 
-┌─ sucursala · SucursalA · 15:55:56
-│ DECLARE @t0 DATETIME2 = SYSDATETIME();
-│ BEGIN TRY
-│   EXEC dbo.sp_registrar_venta @username = 'cajero2.a', @items = N'[{"sku":"LAC-002","amount":1}]';
-│ END TRY
-│ BEGIN CATCH
-│   SELECT ERROR_NUMBER() AS error, ERROR_MESSAGE() AS mensaje, DATEDIFF(MILLISECOND, @t0, SYSDATETIME()) AS ms_esperando;
-│ END CATCH
+Time: 3025.655 ms (00:03.026)
+
+┌─ sucursala · sucursal_a · 20:04:01.523
+│ \timing on
+│ SELECT * FROM registrar_venta('cajero2.a', '[{"sku":"LAC-002","amount":1}]');
 └─ resultado:
-error mensaje ms_esperando
------ ------- ------------
-50006 Existencias insuficientes: la venta se canceló completa. 2389
+Timing is on.
+ERROR:  Existencias insuficientes: la venta se canceló completa
+CONTEXT:  PL/pgSQL function registrar_venta(text,jsonb,text,integer) line 56 at RAISE
+Time: 2606.368 ms (00:02.606)
 
-(1 rows affected)
+>>> Resultado: una sola venta; la segunda esperó el bloqueo (~2.5 s), re-evaluó la existencia y se rechazó completa
 
->>> Resultado: una venta, existencia 0; la segunda esperó el bloqueo y se rechazó
-
-┌─ sucursala · SucursalA · 15:55:59
-│ SELECT sku, balance, entradas, vendido, esperado, diferencia FROM dbo.v_auditoria_stock WHERE sku = 'LAC-002';
+┌─ sucursala · sucursal_a · 20:04:04.506
+│ SELECT sku, entradas, vendido, esperado, balance, diferencia FROM v_auditoria_stock WHERE sku = 'LAC-002';
 └─ resultado:
-sku balance entradas vendido esperado diferencia
---- ------- -------- ------- -------- ----------
-LAC-002 .00 2.00 3.00 -1.00 1.00
+   sku   | entradas | vendido | esperado | balance | diferencia 
+---------+----------+---------+----------+---------+------------
+ LAC-002 |     2.00 |    3.00 |    -1.00 |    0.00 |       1.00
+(1 row)
 
-(1 rows affected)
+
+>>> Caso 3 · mismo escenario con nivel SERIALIZABLE y la función ingenua: PostgreSQL detecta el conflicto
+
+┌─ sucursala · sucursal_a · 20:04:04.822
+│ SELECT reabastecer('LAC-002', 1);
+└─ resultado:
+ reabastecer 
+-------------
+ 
+(1 row)
+
+
+┌─ sucursala · sucursal_a · 20:04:05.194
+│ BEGIN ISOLATION LEVEL SERIALIZABLE;
+│ SELECT * FROM venta_ingenua('cajero1.a', 'LAC-002', 1, 3000);
+│ COMMIT;
+└─ resultado:
+BEGIN
+                venta                 | saldo_leido | saldo_escrito 
+--------------------------------------+-------------+---------------
+ 01a22f8f-461b-7002-9fb0-da649416f573 |        1.00 |          0.00
+(1 row)
+
+COMMIT
+
+┌─ sucursala · sucursal_a · 20:04:05.699
+│ BEGIN ISOLATION LEVEL SERIALIZABLE;
+│ SELECT * FROM venta_ingenua('cajero2.a', 'LAC-002', 1, 3000);
+│ COMMIT;
+└─ resultado:
+BEGIN
+ERROR:  could not serialize access due to read/write dependencies among transactions
+DETAIL:  Reason code: Canceled on identification as a pivot, during write.
+HINT:  The transaction might succeed if retried.
+CONTEXT:  SQL statement "INSERT INTO sale (store_id, user_id) VALUES (v_store, v_user) RETURNING sale_id"
+PL/pgSQL function venta_ingenua(text,text,numeric,integer) line 10 at SQL statement
+ROLLBACK
+
+┌─ sucursala · sucursal_a · 20:04:09.096
+│ SELECT sku, entradas, vendido, esperado, balance, diferencia FROM v_auditoria_stock WHERE sku = 'LAC-002';
+└─ resultado:
+   sku   | entradas | vendido | esperado | balance | diferencia 
+---------+----------+---------+----------+---------+------------
+ LAC-002 |     3.00 |    4.00 |    -1.00 |    0.00 |       1.00
+(1 row)
+

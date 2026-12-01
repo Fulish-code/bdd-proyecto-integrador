@@ -1,81 +1,88 @@
 P-05 · Reconstruir la entidad fragmentada verticalmente (customer)
-======================================================================
-Ejecutado: 2026-11-30 15:55:40
+========================================================================
+Ejecutado: 2026-11-30 20:03:54
 
->>> Fragmentos en Central
+>>> Los dos fragmentos verticales en Central
 
-┌─ central · CadenaCentral · 15:55:40
-│ SELECT TOP 3 * FROM dbo.customer_general ORDER BY last_name;
-│ SELECT TOP 3 * FROM dbo.customer_contact c ORDER BY (SELECT last_name FROM dbo.customer_general g WHERE g.customer_id = c.customer_id);
+┌─ central · cadena_central · 20:03:54.650
+│ SELECT * FROM customer_general ORDER BY last_name LIMIT 3;
+│ SELECT c.* FROM customer_contact c JOIN customer_general g USING (customer_id) ORDER BY g.last_name LIMIT 3;
 └─ resultado:
-customer_id first_name last_name rfc
------------ ---------- --------- ---
-D180433E-F36B-1410-8851-00B1FFDCB472 Olga Bojórquez Ríos BORO940509YZ4
-9F80433E-F36B-1410-8851-00B1FFDCB472 Elena Castro Inzunza CAIE920930IJ5
-9A80433E-F36B-1410-8851-00B1FFDCB472 Daniel Félix Armenta FEAD870115GH4
+             customer_id              | first_name |   last_name    |      rfc      
+--------------------------------------+------------+----------------+---------------
+ 01a22f8e-9bc3-70d7-af06-8e488469167e | Olga       | Bojórquez Ríos | BORO940509YZ4
+ 01a22f8e-9bc2-7e16-9345-31ac2cd4ba57 | Elena      | Castro Inzunza | CAIE920930IJ5
+ 01a22f8e-9bc2-7dcc-89c3-9caf5261cbb0 | Daniel     | Félix Armenta  | FEAD870115GH4
+(3 rows)
 
-(3 rows affected)
-customer_id phone_number email
------------ ------------ -----
-D180433E-F36B-1410-8851-00B1FFDCB472 6671000015 cliente15@correo.mx
-9F80433E-F36B-1410-8851-00B1FFDCB472 6681000005 cliente5@correo.mx
-9A80433E-F36B-1410-8851-00B1FFDCB472 6681000004 cliente4@correo.mx
+             customer_id              | phone_number |        email        
+--------------------------------------+--------------+---------------------
+ 01a22f8e-9bc3-70d7-af06-8e488469167e | 6671000015   | cliente15@correo.mx
+ 01a22f8e-9bc2-7e16-9345-31ac2cd4ba57 | 6681000005   | cliente5@correo.mx
+ 01a22f8e-9bc2-7dcc-89c3-9caf5261cbb0 | 6681000004   | cliente4@correo.mx
+(3 rows)
 
-(3 rows affected)
 
->>> Reconstrucción: customer = customer_general ⋈ customer_contact (customer_id)
+>>> Reconstrucción: customer = customer_general ⟕ customer_contact por customer_id
 
-┌─ central · CadenaCentral · 15:55:40
-│ SELECT TOP 3 customer_id, first_name, last_name, phone_number, email, rfc FROM dbo.customer ORDER BY last_name;
-│ SELECT (SELECT COUNT(*) FROM dbo.customer_general) AS generales, (SELECT COUNT(*) FROM dbo.customer_contact) AS contactos,
-│        (SELECT COUNT(*) FROM dbo.customer) AS reconstruidos,
-│        (SELECT COUNT(*) FROM dbo.customer_general g WHERE NOT EXISTS (SELECT 1 FROM dbo.customer_contact c WHERE c.customer_id = g.customer_id)) AS sin_contacto;
+┌─ central · cadena_central · 20:03:54.990
+│ SELECT * FROM customer ORDER BY last_name LIMIT 3;
+│ SELECT (SELECT count(*) FROM customer_general) AS generales, (SELECT count(*) FROM customer_contact) AS contactos,
+│        (SELECT count(*) FROM customer) AS reconstruidos,
+│        (SELECT count(*) FROM customer_general g WHERE NOT EXISTS (SELECT 1 FROM customer_contact c WHERE c.customer_id = g.customer_id)) AS sin_contacto;
 └─ resultado:
-customer_id first_name last_name phone_number email rfc
------------ ---------- --------- ------------ ----- ---
-D180433E-F36B-1410-8851-00B1FFDCB472 Olga Bojórquez Ríos 6671000015 cliente15@correo.mx BORO940509YZ4
-9F80433E-F36B-1410-8851-00B1FFDCB472 Elena Castro Inzunza 6681000005 cliente5@correo.mx CAIE920930IJ5
-9A80433E-F36B-1410-8851-00B1FFDCB472 Daniel Félix Armenta 6681000004 cliente4@correo.mx FEAD870115GH4
+             customer_id              | first_name |   last_name    | phone_number |        email        |      rfc      
+--------------------------------------+------------+----------------+--------------+---------------------+---------------
+ 01a22f8e-9bc3-70d7-af06-8e488469167e | Olga       | Bojórquez Ríos | 6671000015   | cliente15@correo.mx | BORO940509YZ4
+ 01a22f8e-9bc2-7e16-9345-31ac2cd4ba57 | Elena      | Castro Inzunza | 6681000005   | cliente5@correo.mx  | CAIE920930IJ5
+ 01a22f8e-9bc2-7dcc-89c3-9caf5261cbb0 | Daniel     | Félix Armenta  | 6681000004   | cliente4@correo.mx  | FEAD870115GH4
+(3 rows)
 
-(3 rows affected)
-generales contactos reconstruidos sin_contacto
---------- --------- ------------- ------------
-15 15 15 0
+ generales | contactos | reconstruidos | sin_contacto 
+-----------+-----------+---------------+--------------
+        15 |        15 |            15 |            0
+(1 row)
 
-(1 rows affected)
 
->>> En la sucursal solo existe el fragmento general (no hay columnas de contacto)
+>>> En la sucursal solo existe el fragmento general (no hay datos de contacto)
 
-┌─ sucursala · SucursalA · 15:55:41
-│ SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'customer_general' ORDER BY ORDINAL_POSITION;
+┌─ sucursala · sucursal_a · 20:03:55.294
+│ SELECT column_name, data_type FROM information_schema.columns WHERE table_name = 'customer_general' ORDER BY ordinal_position;
+│ SELECT to_regclass('customer_contact') AS customer_contact_en_sucursal;
 └─ resultado:
-COLUMN_NAME
------------
-customer_id
-first_name
-last_name
-rfc
+ column_name | data_type 
+-------------+-----------
+ customer_id | uuid
+ first_name  | text
+ last_name   | text
+ rfc         | text
+(4 rows)
 
-(4 rows affected)
+ customer_contact_en_sucursal 
+------------------------------
+ 
+(1 row)
 
->>> Fragmentación mixta de stock: π balance (sucursal) ⋈ π min/max (Central)
 
-┌─ central · CadenaCentral · 15:55:41
-│ SELECT sucursal, sku, balance, min_stock, max_stock, bajo_minimo FROM dbo.v_stock WHERE sku IN ('ABR-001','LAC-002') ORDER BY sku, sucursal;
-│ SELECT sucursal, COUNT(*) AS productos, SUM(bajo_minimo) AS bajo_minimo, SUM(CASE WHEN balance IS NULL THEN 1 ELSE 0 END) AS sin_fragmento
-│ FROM dbo.v_stock GROUP BY sucursal;
+>>> Fragmentación MIXTA de stock: π balance (cada sucursal) ⋈ π min/max (Central)
+
+┌─ central · cadena_central · 20:03:55.618
+│ SELECT sucursal, sku, balance, min_stock, max_stock, bajo_minimo FROM v_stock WHERE sku IN ('ABR-001','LAC-002') ORDER BY sku, sucursal;
+│ SELECT sucursal, count(*) AS productos, count(*) FILTER (WHERE bajo_minimo) AS bajo_minimo,
+│        count(*) FILTER (WHERE balance IS NULL) AS sin_fragmento_operativo
+│ FROM v_stock GROUP BY sucursal ORDER BY 1;
 └─ resultado:
-sucursal sku balance min_stock max_stock bajo_minimo
--------- --- ------- --------- --------- -----------
-A ABR-001 44.00 10.00 60.00 0
-B ABR-001 47.00 10.00 60.00 0
-A LAC-002 1.00 10.00 60.00 1
-B LAC-002 1.00 10.00 60.00 1
+ sucursal |   sku   | balance | min_stock | max_stock | bajo_minimo 
+----------+---------+---------+-----------+-----------+-------------
+ A        | ABR-001 |   54.00 |     10.00 |     60.00 | f
+ B        | ABR-001 |   55.00 |     10.00 |     60.00 | f
+ A        | LAC-002 |    1.00 |     10.00 |     60.00 | t
+ B        | LAC-002 |    1.00 |     10.00 |     60.00 | t
+(4 rows)
 
-(4 rows affected)
-sucursal productos bajo_minimo sin_fragmento
--------- --------- ----------- -------------
-A 20 1 0
-B 20 1 0
+ sucursal | productos | bajo_minimo | sin_fragmento_operativo 
+----------+-----------+-------------+-------------------------
+ A        |        20 |           1 |                       0
+ B        |        20 |           1 |                       0
+(2 rows)
 
-(2 rows affected)

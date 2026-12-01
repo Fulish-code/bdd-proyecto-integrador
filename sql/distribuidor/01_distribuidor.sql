@@ -1,28 +1,29 @@
-/* NODO 1 · Instancia 2: DISTRIBUIDOR (distribuidor remoto del Publisher "central")
-   Variables sqlcmd: SA_PASS, DIST_PASS
-   Aquí viven la base "distribution", la carpeta de instantáneas y los
-   agentes de Snapshot, Log Reader y Distribución (suscripciones push). */
-USE master;
-GO
--- 1. Declararse a sí mismo como distribuidor
-EXEC sp_adddistributor @distributor = @@SERVERNAME, @password = N'$(DIST_PASS)';
-GO
--- 2. Base de distribución (guarda los comandos pendientes de entregar)
-EXEC sp_adddistributiondb @database = N'distribution',
-     @min_distretention = 0, @max_distretention = 72,   -- horas que se conservan comandos
-     @history_retention = 48, @security_mode = 1;
-GO
--- Llave maestra para cifrar las contraseñas de los agentes (lo pide SQL Server 2022)
-USE distribution;
-IF NOT EXISTS (SELECT 1 FROM sys.symmetric_keys WHERE name = '##MS_DatabaseMasterKey##')
-    CREATE MASTER KEY ENCRYPTION BY PASSWORD = N'$(DIST_PASS)';
-USE master;
-GO
--- 3. Autorizar al publicador "central" a usar este distribuidor
-EXEC sp_adddistpublisher @publisher = N'central', @distribution_db = N'distribution',
-     @security_mode = 0, @login = N'sa', @password = N'$(SA_PASS)',
-     @working_directory = N'/var/opt/mssql/ReplData', @publisher_type = N'MSSQLSERVER';
-GO
-SELECT name, is_distributor FROM sys.servers WHERE name = 'repl_distributor';
-EXEC sp_helpdistpublisher;
-GO
+/* NODO 1 · Instancia 2: DISTRIBUIDOR — base distribucion
+   PostgreSQL no tiene un rol "Distributor" como SQL Server; se implementa
+   como replicación lógica EN CASCADA:
+       central (pub_catalogo) ──► distribuidor (sub_central)
+       distribuidor (pub_distribucion) ──► sucursal_a, sucursal_b
+   El distribuidor guarda una copia del catálogo y mantiene un slot de
+   replicación por sucursal: ahí se acumulan los cambios pendientes de una
+   sucursal desconectada (equivalente a la base "distribution").
+   Uso: psql -U postgres -d postgres -v CENTRAL_HOST=central -v CENTRAL_PORT=5432 \
+             -v REPL_PASS='…' -f sql/distribuidor/01_distribuidor.sql */
+\set ON_ERROR_STOP on
+CREATE DATABASE distribucion;
+\connect distribucion
+
+\ir ../comun/01_catalogo.sql
+
+CREATE ROLE replicador WITH LOGIN REPLICATION PASSWORD :'REPL_PASS';
+GRANT SELECT ON supplier, store, product, customer_general TO replicador;
+
+-- 1. Suscribirse al publicador (copia inicial + cambios continuos)
+\set CONN 'host=' :CENTRAL_HOST ' port=' :CENTRAL_PORT ' dbname=cadena_central user=replicador password=' :REPL_PASS ' connect_timeout=5'
+CREATE SUBSCRIPTION sub_central CONNECTION :'CONN' PUBLICATION pub_catalogo
+    WITH (copy_data = true, origin = any);
+
+-- 2. Re-publicar hacia las sucursales
+CREATE PUBLICATION pub_distribucion
+    FOR TABLE supplier, store, product, customer_general;
+
+SELECT subname, subenabled FROM pg_subscription;

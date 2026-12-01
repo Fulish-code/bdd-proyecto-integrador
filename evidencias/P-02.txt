@@ -1,46 +1,40 @@
 P-02 · Insertar una venta en Sucursal B
-======================================================================
-Ejecutado: 2026-11-30 15:55:17
+========================================================================
+Ejecutado: 2026-11-30 20:03:47
 
-┌─ sucursalb · SucursalB · 15:55:17
-│ DECLARE @id UNIQUEIDENTIFIER;
-│ EXEC dbo.sp_registrar_venta @username = 'cajero1.b',
-│      @items = N'[{"sku":"LIM-001","amount":1},{"sku":"ABR-007","amount":1}]', @sale_id = @id OUTPUT;
-│ SELECT sale_id, store_id, username, cliente, total FROM dbo.v_venta_total WHERE sale_id = @id;
-│ SELECT store_id, COUNT(*) AS ventas FROM dbo.sale GROUP BY store_id;   -- solo existe B
+┌─ sucursalb · sucursal_b · 20:03:47.773
+│ SELECT * FROM registrar_venta('cajero1.b', '[{"sku":"LIM-001","amount":1},{"sku":"ABR-007","amount":1}]') \gset
+│ SELECT sale_id, store_id, username, cliente, total FROM v_venta_total WHERE sale_id = :'venta';
+│ SELECT store_id, count(*) AS ventas FROM sale GROUP BY store_id;   -- en B solo hay ventas de B
 └─ resultado:
-sale_id total
-------- -----
-94E66A7D-1E7B-467C-AAB8-C4D8222A5857 173.0000
-sale_id store_id username cliente total
-------- -------- -------- ------- -----
-94E66A7D-1E7B-467C-AAB8-C4D8222A5857 00000000-0000-0000-0000-00000000000B cajero1.b Público en general 173.0000
+               sale_id                |               store_id               | username  |      cliente       |  total   
+--------------------------------------+--------------------------------------+-----------+--------------------+----------
+ 01a22f8e-f654-7de6-af5e-14a432482289 | 00000000-0000-0000-0000-00000000000b | cajero1.b | Público en general | 173.0000
+(1 row)
 
-(1 rows affected)
-store_id ventas
--------- ------
-00000000-0000-0000-0000-00000000000B 31
+               store_id               | ventas 
+--------------------------------------+--------
+ 00000000-0000-0000-0000-00000000000b |     31
+(1 row)
 
-(1 rows affected)
 
->>> El fragmento de B no acepta ventas de A (predicado de fragmentación como CHECK)
+>>> El fragmento de B rechaza filas de A: el predicado de fragmentación es un CHECK
 
-┌─ sucursalb · SucursalB · 15:55:17
-│ INSERT dbo.sale (store_id, user_id)
-│ SELECT '00000000-0000-0000-0000-00000000000A', user_id FROM dbo.user_account WHERE username = 'cajero1.b';
+┌─ sucursalb · sucursal_b · 20:03:48.122
+│ INSERT INTO sale (store_id, user_id)
+│ SELECT '00000000-0000-0000-0000-00000000000a', user_id FROM user_account WHERE username = 'cajero1.b';
 └─ resultado:
-Msg 547, Level 16, State 1, Server sucursalb, Line 2
-The INSERT statement conflicted with the CHECK constraint "ck_sale_store". The conflict occurred in database "SucursalB", table "dbo.sale", column 'store_id'.
-The statement has been terminated.
+ERROR:  new row for relation "sale" violates check constraint "sale_store_id_check"
+DETAIL:  Failing row contains (01a22f8e-f7aa-7675-ac09-ca5febf08d2a, null, 00000000-0000-0000-0000-00000000000a, 01a22f8e-e9d5-763d-a41c-d2973a3846f9, 2026-11-30 20:03:48.392412-07).
 
->>> Desde Central: la venta nueva aparece solo en la rama B de la vista distribuida
+>>> Desde Central cada venta aparece en la partición de su sucursal
 
-┌─ central · CadenaCentral · 15:55:17
-│ SELECT st.code AS sucursal, COUNT(*) AS ventas FROM dbo.v_sale s JOIN dbo.store st ON st.store_id = s.store_id GROUP BY st.code;
+┌─ central · cadena_central · 20:03:48.448
+│ SELECT tableoid::regclass AS particion, count(*) AS ventas FROM global.sale GROUP BY 1 ORDER BY 1;
 └─ resultado:
-sucursal ventas
--------- ------
-A 31
-B 31
+   particion   | ventas 
+---------------+--------
+ global.sale_a |     31
+ global.sale_b |     31
+(2 rows)
 
-(2 rows affected)

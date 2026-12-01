@@ -1,114 +1,72 @@
 /* =====================================================================
-   NODO 1 · CENTRAL (Instancia 1: Publisher)
-   Base: CadenaCentral
-   Contiene: catálogo maestro (se publica a las sucursales), fragmentos
-   centrales (contacto de clientes, planeación de inventario) y tablas
-   de reporte que reciben copias de las ventas de las sucursales.
+   NODO 1 · CENTRAL (Instancia 1: Publisher) — base cadena_central
+   Ejecutar conectado a la base postgres:
+       psql -U postgres -d postgres -f sql/central/01_esquema.sql
    ===================================================================== */
-IF DB_ID('CadenaCentral') IS NULL CREATE DATABASE CadenaCentral;
-GO
-ALTER DATABASE CadenaCentral SET RECOVERY FULL;   -- requerido para leer el log en replicación transaccional
-GO
-USE CadenaCentral;
-GO
+\set ON_ERROR_STOP on
+CREATE DATABASE cadena_central;
+\connect cadena_central
 
-/* ---------- Catálogo maestro (artículos publicados) ---------- */
-CREATE TABLE dbo.supplier (
-    supplier_id   UNIQUEIDENTIFIER NOT NULL CONSTRAINT df_supplier_id DEFAULT NEWSEQUENTIALID()
-                  CONSTRAINT pk_supplier PRIMARY KEY,
-    name          NVARCHAR(120) NOT NULL,
-    phone_number  NVARCHAR(20)  NULL,
-    email         NVARCHAR(120) NULL,
-    CONSTRAINT uq_supplier_name UNIQUE (name),
-    CONSTRAINT ck_supplier_email CHECK (email IS NULL OR email LIKE '%_@_%._%')
+\ir ../comun/01_catalogo.sql
+
+/* El catálogo replicado NO se borra físicamente: en las sucursales hay ventas
+   que lo referencian y la replicación aplica los cambios sin revisar las FK
+   locales del suscriptor. Un producto se da de baja con active = false. */
+CREATE FUNCTION impedir_borrado() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION 'No se borran filas de %: el catálogo está replicado; use baja lógica (active = false)', TG_TABLE_NAME;
+END $$;
+CREATE TRIGGER no_borrar BEFORE DELETE ON supplier         FOR EACH ROW EXECUTE FUNCTION impedir_borrado();
+CREATE TRIGGER no_borrar BEFORE DELETE ON store            FOR EACH ROW EXECUTE FUNCTION impedir_borrado();
+CREATE TRIGGER no_borrar BEFORE DELETE ON product          FOR EACH ROW EXECUTE FUNCTION impedir_borrado();
+CREATE TRIGGER no_borrar BEFORE DELETE ON customer_general FOR EACH ROW EXECUTE FUNCTION impedir_borrado();
+
+-- Fragmento vertical "contacto" de customer (solo en Central)
+CREATE TABLE customer_contact (
+    customer_id  uuid PRIMARY KEY REFERENCES customer_general(customer_id) ON DELETE CASCADE,
+    phone_number text,
+    email        text
 );
 
-CREATE TABLE dbo.store (
-    store_id      UNIQUEIDENTIFIER NOT NULL CONSTRAINT pk_store PRIMARY KEY,
-    code          CHAR(1)       NOT NULL,          -- 'A', 'B': prefijo legible de la sucursal
-    name          NVARCHAR(120) NOT NULL,
-    address       NVARCHAR(250) NOT NULL,
-    phone_number  NVARCHAR(20)  NULL,
-    email         NVARCHAR(120) NULL,
-    CONSTRAINT uq_store_code UNIQUE (code)
-);
-
-CREATE TABLE dbo.product (
-    product_id    UNIQUEIDENTIFIER NOT NULL CONSTRAINT df_product_id DEFAULT NEWSEQUENTIALID()
-                  CONSTRAINT pk_product PRIMARY KEY,
-    sku           VARCHAR(30)   NOT NULL,
-    name          NVARCHAR(150) NOT NULL,
-    supplier_id   UNIQUEIDENTIFIER NOT NULL
-                  CONSTRAINT fk_product_supplier REFERENCES dbo.supplier(supplier_id),
-    price         DECIMAL(12,2) NOT NULL CONSTRAINT ck_product_price CHECK (price > 0),
-    CONSTRAINT uq_product_sku UNIQUE (sku)
-);
-
-/* ---------- Fragmentación VERTICAL de customer ----------
-   customer = customer_general ⋈ customer_contact  (clave común customer_id)
-   - customer_general : datos generales -> se replica a las sucursales
-   - customer_contact : datos de contacto -> solo en Central            */
-CREATE TABLE dbo.customer_general (
-    customer_id   UNIQUEIDENTIFIER NOT NULL CONSTRAINT df_customer_id DEFAULT NEWSEQUENTIALID()
-                  CONSTRAINT pk_customer_general PRIMARY KEY,
-    first_name    NVARCHAR(80)  NOT NULL,
-    last_name     NVARCHAR(80)  NOT NULL,
-    rfc           VARCHAR(13)   NULL,
-    CONSTRAINT ck_customer_rfc CHECK (rfc IS NULL OR LEN(rfc) IN (12, 13))
-);
--- RFC único cuando existe (UNIQUE normal de SQL Server solo admite un NULL)
-CREATE UNIQUE INDEX ux_customer_rfc ON dbo.customer_general(rfc) WHERE rfc IS NOT NULL;
-
-CREATE TABLE dbo.customer_contact (
-    customer_id   UNIQUEIDENTIFIER NOT NULL CONSTRAINT pk_customer_contact PRIMARY KEY
-                  CONSTRAINT fk_contact_general REFERENCES dbo.customer_general(customer_id),
-    phone_number  NVARCHAR(20)  NULL,
-    email         NVARCHAR(120) NULL
-);
-GO
--- Reconstrucción de la entidad original
-CREATE VIEW dbo.customer AS
+-- Reconstrucción: customer = customer_general ⟕ customer_contact (customer_id)
+CREATE VIEW customer AS
 SELECT g.customer_id, g.first_name, g.last_name, c.phone_number, c.email, g.rfc
-FROM dbo.customer_general g
-LEFT JOIN dbo.customer_contact c ON c.customer_id = g.customer_id;
-GO
+FROM customer_general g
+LEFT JOIN customer_contact c USING (customer_id);
 
-/* ---------- Fragmentación MIXTA de stock ----------
-   stock(store_id, product_id, balance, min_stock, max_stock)
-   - En cada sucursal:  π[store_id, product_id, balance]   (σ store_id = sucursal)
-   - En Central:        π[store_id, product_id, min_stock, max_stock]  (ambas sucursales)
+/* Fragmentación MIXTA de stock(store_id, product_id, balance, min_stock, max_stock):
+     sucursal X : π[store_id, product_id, balance] (σ store_id = X)
+     Central    : π[store_id, product_id, min_stock, max_stock]
    Reconstrucción: (stock_A ∪ stock_B) ⋈ stock_plan  por (store_id, product_id) */
-CREATE TABLE dbo.stock_plan (
-    store_id      UNIQUEIDENTIFIER NOT NULL CONSTRAINT fk_plan_store REFERENCES dbo.store(store_id),
-    product_id    UNIQUEIDENTIFIER NOT NULL CONSTRAINT fk_plan_product REFERENCES dbo.product(product_id),
-    min_stock     DECIMAL(10,2) NOT NULL,
-    max_stock     DECIMAL(10,2) NOT NULL,
-    CONSTRAINT pk_stock_plan PRIMARY KEY (store_id, product_id),
-    CONSTRAINT ck_stock_plan CHECK (min_stock >= 0 AND max_stock > min_stock)
+CREATE TABLE stock_plan (
+    store_id   uuid NOT NULL REFERENCES store(store_id),
+    product_id uuid NOT NULL REFERENCES product(product_id),
+    min_stock  numeric(10,2) NOT NULL CHECK (min_stock >= 0),
+    max_stock  numeric(10,2) NOT NULL,
+    PRIMARY KEY (store_id, product_id),
+    CHECK (max_stock > min_stock)
 );
 
-/* ---------- Tablas de reporte (copias recibidas de las sucursales) ----------
-   Se llenan con dbo.sp_consolidar_ventas a través de los servidores vinculados.
-   Permiten reportar aunque una sucursal esté desconectada (datos posiblemente atrasados). */
-CREATE TABLE dbo.rep_sale (
-    sale_id       UNIQUEIDENTIFIER NOT NULL CONSTRAINT pk_rep_sale PRIMARY KEY,
-    store_id      UNIQUEIDENTIFIER NOT NULL CONSTRAINT fk_rep_sale_store REFERENCES dbo.store(store_id),
-    customer_id   UNIQUEIDENTIFIER NULL,
-    user_id       UNIQUEIDENTIFIER NOT NULL,
-    sale_when     DATETIMEOFFSET(0) NOT NULL,
-    received_when DATETIMEOFFSET(0) NOT NULL CONSTRAINT df_rep_sale_recv DEFAULT SYSDATETIMEOFFSET()
+/* Tablas de reporte: copias de las ventas recibidas de las sucursales
+   (las llena consolidar_ventas(); sirven aunque una sucursal esté caída). */
+CREATE TABLE rep_sale (
+    sale_id       uuid PRIMARY KEY,
+    store_id      uuid NOT NULL REFERENCES store(store_id),
+    customer_id   uuid,
+    user_id       uuid NOT NULL,
+    sale_when     timestamptz NOT NULL,
+    received_when timestamptz NOT NULL DEFAULT now()
 );
-CREATE TABLE dbo.rep_sale_detail (
-    sale_detail_id UNIQUEIDENTIFIER NOT NULL CONSTRAINT pk_rep_sale_detail PRIMARY KEY,
-    sale_id        UNIQUEIDENTIFIER NOT NULL CONSTRAINT fk_rep_detail_sale REFERENCES dbo.rep_sale(sale_id),
-    product_id     UNIQUEIDENTIFIER NOT NULL CONSTRAINT fk_rep_detail_product REFERENCES dbo.product(product_id),
-    amount         DECIMAL(10,2) NOT NULL,
-    price          DECIMAL(12,2) NOT NULL
+CREATE TABLE rep_sale_detail (
+    sale_detail_id uuid PRIMARY KEY,
+    sale_id        uuid NOT NULL REFERENCES rep_sale(sale_id),
+    product_id     uuid NOT NULL REFERENCES product(product_id),
+    amount         numeric(10,2) NOT NULL,
+    price          numeric(12,2) NOT NULL
 );
-CREATE TABLE dbo.rep_bitacora (
-    id         INT IDENTITY PRIMARY KEY,
-    cuando     DATETIMEOFFSET(0) NOT NULL DEFAULT SYSDATETIMEOFFSET(),
-    sucursal   CHAR(1) NOT NULL,
-    resultado  NVARCHAR(400) NOT NULL
+CREATE TABLE rep_bitacora (
+    id        bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    cuando    timestamptz NOT NULL DEFAULT now(),
+    sucursal  char(1) NOT NULL,
+    resultado text NOT NULL
 );
-GO

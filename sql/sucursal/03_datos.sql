@@ -1,55 +1,47 @@
 /* NODOS 2 y 3 · SUCURSAL — datos de prueba locales
-   Variables sqlcmd: SUC = A | B
-   Ejecutar DESPUÉS de que la replicación haya entregado el catálogo. */
-USE Sucursal$(SUC);
-GO
-SET NOCOUNT ON;
-IF (SELECT COUNT(*) FROM dbo.product) = 0
-    THROW 50100, N'El catálogo aún no llega por replicación; espera a que termine la instantánea.', 1;
+   Ejecutar DESPUÉS de que la suscripción haya copiado el catálogo. */
+\set ON_ERROR_STOP on
+DO $$ BEGIN
+    IF (SELECT count(*) FROM product) = 0 THEN
+        RAISE EXCEPTION 'El catálogo aún no llega por replicación; espera a que termine la sincronización inicial';
+    END IF;
+END $$;
 
-DECLARE @store UNIQUEIDENTIFIER = '00000000-0000-0000-0000-00000000000$(SUC)';
-DECLARE @s CHAR(1) = '$(SUC)';
+-- Usuarios de la sucursal
+SELECT 3 * count(*) AS usuarios_creados FROM (
+SELECT crear_usuario('cajero1.' || lower(code), 'Caja#2026'),
+       crear_usuario('cajero2.' || lower(code), 'Caja#2026'),
+       crear_usuario('gerente.' || lower(code), 'Gerencia#2026')
+FROM local_node) x;
 
--- Usuarios de la sucursal (contraseña con hash + sal)
-DECLARE @u1 NVARCHAR(40) = 'cajero1.' + LOWER(@s), @u2 NVARCHAR(40) = 'cajero2.' + LOWER(@s), @u3 NVARCHAR(40) = 'gerente.' + LOWER(@s);
-EXEC dbo.sp_crear_usuario @u1, N'Caja#2026';
-EXEC dbo.sp_crear_usuario @u2, N'Caja#2026';
-EXEC dbo.sp_crear_usuario @u3, N'Gerencia#2026';
+-- Existencias iniciales como reabasto (distintas por sucursal).
+-- LAC-002 entra con 1 sola unidad: producto de existencia limitada para P-06.
+SELECT count(reabastecer(sku, CASE WHEN sku = 'LAC-002' THEN 1
+                                   ELSE 40 + abs(hashtext(sku || code)) % 41 END)) AS productos_reabastecidos
+FROM product CROSS JOIN local_node;
 
--- Existencias iniciales (distintas por sucursal) registradas como reabasto
-DECLARE @sku VARCHAR(30), @cant DECIMAL(10,2);
-DECLARE c CURSOR LOCAL FAST_FORWARD FOR
-    SELECT sku, CASE WHEN sku = 'LAC-002' THEN 1 ELSE 40 + (ABS(CHECKSUM(sku + @s)) % 41) END
-    FROM dbo.product ORDER BY sku;
-OPEN c; FETCH c INTO @sku, @cant;
-WHILE @@FETCH_STATUS = 0
+-- 30 ventas generadas con la misma función que usa la operación real
+DO $$
+DECLARE i int; v_items jsonb; v_rfc text; v_user text; v_sale uuid; v_code text;
 BEGIN
-    EXEC dbo.sp_reabastecer @sku, @cant;
-    FETCH c INTO @sku, @cant;
-END
-CLOSE c; DEALLOCATE c;
--- LAC-002 entra con 1 sola unidad: producto de existencia limitada para P-06
+    SELECT lower(code) INTO v_code FROM local_node;
+    PERFORM setseed(CASE v_code WHEN 'a' THEN 0.11 ELSE 0.22 END);   -- datos reproducibles
+    FOR i IN 1..30 LOOP
+        SELECT jsonb_agg(jsonb_build_object('sku', sku, 'amount', 1 + floor(random() * 3)))
+        INTO v_items
+        FROM (SELECT sku FROM product WHERE sku <> 'LAC-002' ORDER BY random()
+              LIMIT 1 + floor(random() * 4)::int) x;
+        v_rfc := CASE WHEN i % 3 = 0 THEN NULL
+                      ELSE (SELECT rfc FROM customer_general WHERE rfc IS NOT NULL ORDER BY random() LIMIT 1) END;
+        v_user := CASE WHEN i % 2 = 0 THEN 'cajero1.' ELSE 'cajero2.' END || v_code;
+        SELECT venta INTO v_sale FROM registrar_venta(v_user, v_items, v_rfc);
+        -- repartir las ventas de prueba en los últimos 30 días
+        UPDATE sale SET sale_when = now() - random() * interval '30 days' WHERE sale_id = v_sale;
+    END LOOP;
+END $$;
 
--- 30 ventas generadas con el mismo procedimiento que usa la operación real
-DECLARE @i INT = 1, @items NVARCHAR(MAX), @rfc VARCHAR(13), @user NVARCHAR(40), @id UNIQUEIDENTIFIER;
-DECLARE @r TABLE (sale_id UNIQUEIDENTIFIER, total DECIMAL(12,2));
-WHILE @i <= 30
-BEGIN
-    SELECT @items = (
-        SELECT TOP (1 + ABS(CHECKSUM(NEWID())) % 4) sku, CAST(1 + ABS(CHECKSUM(NEWID())) % 3 AS DECIMAL(10,2)) AS amount
-        FROM dbo.product WHERE sku <> 'LAC-002' ORDER BY NEWID() FOR JSON PATH);
-    SET @rfc = CASE WHEN @i % 3 = 0 THEN NULL
-                    ELSE (SELECT TOP 1 rfc FROM dbo.customer_general WHERE rfc IS NOT NULL ORDER BY NEWID()) END;
-    SET @user = CASE @i % 2 WHEN 0 THEN @u1 ELSE @u2 END;
-    INSERT @r EXEC dbo.sp_registrar_venta @username = @user, @items = @items, @rfc = @rfc, @sale_id = @id OUTPUT;
-    -- Repartir las ventas de prueba en los últimos 30 días
-    UPDATE dbo.sale SET sale_when = DATEADD(MINUTE, -ABS(CHECKSUM(NEWID())) % (30 * 24 * 60), sale_when) WHERE sale_id = @id;
-    SET @i += 1;
-END
-
-SELECT 'user_account' tabla, COUNT(*) filas FROM dbo.user_account UNION ALL
-SELECT 'stock', COUNT(*) FROM dbo.stock UNION ALL
-SELECT 'resupply', COUNT(*) FROM dbo.resupply UNION ALL
-SELECT 'sale', COUNT(*) FROM dbo.sale UNION ALL
-SELECT 'sale_detail', COUNT(*) FROM dbo.sale_detail;
-GO
+SELECT 'user_account' AS tabla, count(*) AS filas FROM user_account UNION ALL
+SELECT 'stock', count(*) FROM stock UNION ALL
+SELECT 'resupply', count(*) FROM resupply UNION ALL
+SELECT 'sale', count(*) FROM sale UNION ALL
+SELECT 'sale_detail', count(*) FROM sale_detail;

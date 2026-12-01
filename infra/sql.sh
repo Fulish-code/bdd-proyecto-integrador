@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# Ejecuta un script SQL en una instancia (contenedor) con sqlcmd.
-# Uso: infra/sql.sh <instancia> <archivo.sql|-> [VAR=valor ...]
-#      infra/sql.sh <instancia> -q "consulta"
+# Ejecuta SQL en una instancia con psql (dentro del contenedor, por socket local).
+#   infra/sql.sh <instancia> <base> <archivo.sql|-> [VAR=valor …]
+#   infra/sql.sh <instancia> <base> -c "consulta"
 set -euo pipefail
-source "$(dirname "$0")/config.env"
-n=$1; shift
-base=(podman exec -i "$n" /opt/mssql-tools18/bin/sqlcmd -C -S 127.0.0.1 -U sa -P "$SA_PASSWORD" -I -b -W -s ' | ')
-if [[ ${1:-} == -q ]]; then exec "${base[@]}" -Q "$2"; fi
+n=$1 db=$2; shift 2
+base=(podman exec -i "$n" psql -X -U postgres -d "$db" -v ON_ERROR_STOP=1 -P pager=off -P footer=on)
+if [[ ${1:-} == -c || ${1:-} == -Atc ]]; then exec "${base[@]}" "$1" "$2"; fi
 f=$1; shift
 vars=(); for v in "$@"; do vars+=(-v "$v"); done
-if [[ $f == - ]]; then exec "${base[@]}" "${vars[@]}"; fi
-exec "${base[@]}" "${vars[@]}" < "$f"
+if [[ $f == - ]]; then exec "${base[@]}" "${vars[@]}" -f -; fi
+# Se copia la carpeta sql/ al contenedor para que funcionen los \ir (includes relativos)
+raiz=$(cd "$(dirname "$0")/.." && pwd)
+podman exec "$n" rm -rf /tmp/sql && podman cp "$raiz/sql" "$n:/tmp/sql"
+exec "${base[@]}" "${vars[@]}" -f "/tmp/sql/${f#sql/}"

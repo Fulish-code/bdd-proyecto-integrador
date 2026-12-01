@@ -1,126 +1,129 @@
-P-07 · Interrumpir la comunicación entre nodos (Sucursal B aislada)
-======================================================================
-Ejecutado: 2026-11-30 15:55:59
+P-07 · Interrumpir la comunicación (Sucursal B aislada de la red)
+========================================================================
+Ejecutado: 2026-11-30 20:04:09
 
->>> Se desconecta el contenedor sucursalb de la red bdd-red (equivale a desconectar el cable/Wi-Fi del equipo de B)
+>>> Se desconecta el contenedor sucursalb de la red (equivale a desconectar el cable o el Wi-Fi del equipo de B)
 $ podman network disconnect bdd-red sucursalb
-desconectado 15:55:59
+desconectado a las 20:04:09
 
 >>> 1) Central modifica el catálogo durante la partición
 
-┌─ central · CadenaCentral · 15:55:59
-│ UPDATE dbo.product SET price = 30.00 WHERE sku = 'LAC-001';
-│ SELECT sku, price FROM dbo.product WHERE sku = 'LAC-001';
+┌─ central · cadena_central · 20:04:09.630
+│ UPDATE product SET price = 30.00 WHERE sku = 'LAC-001';
+│ SELECT sku, price FROM product WHERE sku = 'LAC-001';
 └─ resultado:
+UPDATE 1
+   sku   | price 
+---------+-------
+ LAC-001 | 30.00
+(1 row)
 
-(1 rows affected)
-sku price
---- -----
-LAC-001 30.00
 
-(1 rows affected)
+>>> 2) El distribuidor y Sucursal A reciben el cambio; Sucursal B conserva el precio anterior
 
->>> 2) Sucursal A sí recibe el cambio; Sucursal B no
-
-┌─ sucursala · SucursalA · 15:56:20
-│ SELECT sku, price FROM dbo.product WHERE sku = 'LAC-001';
+┌─ distribuidor · distribucion · 20:04:15.020
+│ SELECT sku, price FROM product WHERE sku = 'LAC-001';
 └─ resultado:
-sku price
---- -----
-LAC-001 30.00
+   sku   | price 
+---------+-------
+ LAC-001 | 30.00
+(1 row)
 
-(1 rows affected)
 
-┌─ sucursalb · SucursalB · 15:56:20
-│ SELECT sku, price FROM dbo.product WHERE sku = 'LAC-001';
+┌─ sucursala · sucursal_a · 20:04:15.355
+│ SELECT sku, price FROM product WHERE sku = 'LAC-001';
 └─ resultado:
-Sqlcmd: Error: Microsoft ODBC Driver 18 for SQL Server : Login timeout expired.
-Sqlcmd: Error: Microsoft ODBC Driver 18 for SQL Server : TCP Provider: Error code 0x2AFA.
-Sqlcmd: Error: Microsoft ODBC Driver 18 for SQL Server : A network-related or instance-specific error has occurred while establishing a connection to localhost. Server is not found or not accessible. Check if instance name is correct and if SQL Server is configured to allow remote connections. For more information see SQL Server Books Online..
+   sku   | price 
+---------+-------
+ LAC-001 | 30.00
+(1 row)
 
->>> 3) Comandos pendientes de entregar a cada suscriptor (en el distribuidor)
 
-┌─ distribuidor · distribution · 15:56:28
-│ EXEC sp_replmonitorsubscriptionpendingcmds @publisher = N'CENTRAL', @publisher_db = N'CadenaCentral', @publication = N'pub_catalogo',
-│      @subscriber = N'SUCURSALA', @subscriber_db = N'SucursalA', @subscription_type = 0;
-│ EXEC sp_replmonitorsubscriptionpendingcmds @publisher = N'CENTRAL', @publisher_db = N'CadenaCentral', @publication = N'pub_catalogo',
-│      @subscriber = N'SUCURSALB', @subscriber_db = N'SucursalB', @subscription_type = 0;
-│ SELECT TOP 3 a.subscriber_db, h.time, LEFT(h.comments, 160) AS comments
-│ FROM dbo.MSdistribution_history h JOIN dbo.MSdistribution_agents a ON a.id = h.agent_id
-│ WHERE a.subscriber_db = 'SucursalB' ORDER BY h.time DESC;
+┌─ sucursalb · sucursal_b · 20:04:15.647
+│ SELECT sku, price FROM product WHERE sku = 'LAC-001';
 └─ resultado:
-pendingcmdcount estimatedprocesstime
---------------- --------------------
-0 0
-pendingcmdcount estimatedprocesstime
---------------- --------------------
-1 0
-subscriber_db time comments
-------------- ---- --------
-SucursalB 2026-11-30 22:55:24.733 3 transaction(s) with 3 command(s) were delivered.
-SucursalB 2026-11-30 22:52:47.483 Delivered snapshot from the 'unc\CENTRAL_CADENACENTRAL_PUB_CATALOGO\20261130225229\' sub-folder in 1201 milliseconds
-SucursalB 2026-11-30 22:52:47.467 Bulk copied data into table 'customer_general' (15 rows)
+   sku   | price 
+---------+-------
+ LAC-001 | 28.50
+(1 row)
 
-(3 rows affected)
 
->>> 4) Sucursal B sigue vendiendo (operación local) — con el precio ANTERIOR de LAC-001
+>>> 3) En el distribuidor: el slot de B retiene los cambios que no ha podido entregar (A ya está al día)
 
-┌─ sucursalb · SucursalB · 15:56:29
-│ DECLARE @id UNIQUEIDENTIFIER;
-│ EXEC dbo.sp_registrar_venta @username = 'cajero2.b', @items = N'[{"sku":"LAC-001","amount":4}]', @sale_id = @id OUTPUT;
-│ SELECT p.sku, d.amount, d.price AS precio_cobrado FROM dbo.sale_detail d JOIN dbo.product p ON p.product_id = d.product_id WHERE d.sale_id = @id;
+┌─ distribuidor · distribucion · 20:04:15.984
+│ SELECT slot_name, active, pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), confirmed_flush_lsn)) AS pendiente_por_entregar,
+│        wal_status
+│ FROM pg_replication_slots ORDER BY 1;
 └─ resultado:
-Sqlcmd: Error: Microsoft ODBC Driver 18 for SQL Server : Login timeout expired.
-Sqlcmd: Error: Microsoft ODBC Driver 18 for SQL Server : TCP Provider: Error code 0x2AFA.
-Sqlcmd: Error: Microsoft ODBC Driver 18 for SQL Server : A network-related or instance-specific error has occurred while establishing a connection to localhost. Server is not found or not accessible. Check if instance name is correct and if SQL Server is configured to allow remote connections. For more information see SQL Server Books Online..
+   slot_name    | active | pendiente_por_entregar | wal_status 
+----------------+--------+------------------------+------------
+ sub_catalogo_a | t      | 0 bytes                | reserved
+ sub_catalogo_b | t      | 264 bytes              | reserved
+(2 rows)
 
->>> 5) Consultas de Central que dependen de B fallan
 
-┌─ central · CadenaCentral · 15:56:37
-│ SELECT sucursal, SUM(ventas) AS ventas FROM dbo.v_reporte_ventas GROUP BY sucursal;
+>>> 4) Sucursal B sigue vendiendo (operación local)… con el precio ANTERIOR de LAC-001
+
+┌─ sucursalb · sucursal_b · 20:04:16.316
+│ SELECT * FROM registrar_venta('cajero2.b', '[{"sku":"LAC-001","amount":4}]') \gset
+│ SELECT p.sku, d.amount, d.price AS precio_cobrado FROM sale_detail d JOIN product p USING (product_id) WHERE d.sale_id = :'venta';
 └─ resultado:
-HResult 0x2, Level 16, State 1
-Named Pipes Provider: Could not open a connection to SQL Server [2]. 
-OLE DB provider "MSOLEDBSQL" for linked server "SUC_B" returned message "Login timeout expired".
-OLE DB provider "MSOLEDBSQL" for linked server "SUC_B" returned message "A network-related or instance-specific error has occurred while establishing a connection to SQL Server. Server is not found or not accessible. Check if instance name is correct and if SQL Server is configured to allow remote connections. For more information see SQL Server Books Online.".
+   sku   | amount | precio_cobrado 
+---------+--------+----------------
+ LAC-001 |   4.00 |          28.50
+(1 row)
 
->>> 6) …pero si la consulta solo necesita a A, el CHECK del fragmento evita contactar a B
 
-┌─ central · CadenaCentral · 15:56:42
-│ SELECT COUNT(*) AS ventas_A FROM dbo.v_sale WHERE store_id = '00000000-0000-0000-0000-00000000000A';
+>>> 5) Sucursal A sigue operando con normalidad (ya con el precio nuevo)
+
+┌─ sucursala · sucursal_a · 20:04:16.601
+│ SELECT * FROM registrar_venta('cajero2.a', '[{"sku":"LAC-001","amount":1}]');
 └─ resultado:
-HResult 0x2, Level 16, State 1
-Named Pipes Provider: Could not open a connection to SQL Server [2]. 
-OLE DB provider "MSOLEDBSQL" for linked server "SUC_B" returned message "Login timeout expired".
-OLE DB provider "MSOLEDBSQL" for linked server "SUC_B" returned message "A network-related or instance-specific error has occurred while establishing a connection to SQL Server. Server is not found or not accessible. Check if instance name is correct and if SQL Server is configured to allow remote connections. For more information see SQL Server Books Online.".
+                venta                 |  total  
+--------------------------------------+---------
+ 01a22f8f-675d-76a5-973d-804925f7a0b7 | 30.0000
+(1 row)
 
->>> 7) Consolidación: A se actualiza, B queda registrado como error; el reporte local sigue disponible (atrasado)
 
-┌─ central · CadenaCentral · 15:56:48
-│ EXEC dbo.sp_consolidar_ventas;
-│ SELECT COALESCE(sucursal, 'TOTAL') AS sucursal, SUM(ventas) AS ventas, SUM(importe) AS importe FROM dbo.v_reporte_ventas_local GROUP BY ROLLUP(sucursal);
+>>> 6) Las consultas de Central que necesitan a B fallan
+
+┌─ central · cadena_central · 20:04:17.052
+│ \timing on
+│ SELECT sucursal, sum(ventas) AS ventas FROM v_reporte_ventas GROUP BY sucursal;
 └─ resultado:
-sucursal resultado
--------- ---------
-A OK: 3 ventas y 3 partidas nuevas
-OLE DB provider "MSOLEDBSQL" for linked server "SUC_B" returned message "Login timeout expired".
-OLE DB provider "MSOLEDBSQL" for linked server "SUC_B" returned message "A network-related or instance-specific error has occurred while establishing a connection to SQL Server. Server is not found or not accessible. Check if instance name is correct and if SQL Server is configured to allow remote connections. For more information see SQL Server Books Online.".
-sucursal resultado
--------- ---------
-B ERROR 2: Named Pipes Provider: Could not open a connection to SQL Server [2]. 
-sucursal ventas importe
--------- ------ -------
-A 34 6111.3000
-B 31 5648.7000
-TOTAL 65 11760.0000
+Timing is on.
+ERROR:  could not connect to server "suc_b"
+DETAIL:  could not translate host name "sucursalb" to address: Name or service not known
+Time: 35.152 ms
 
-(3 rows affected)
+>>> 7) …pero si solo se necesita A, la poda de particiones evita contactar a B y la consulta funciona
 
->>> 8) Sucursal A sigue operando con normalidad
-
-┌─ sucursala · SucursalA · 15:56:53
-│ EXEC dbo.sp_registrar_venta @username = 'cajero2.a', @items = N'[{"sku":"LAC-001","amount":1}]';
+┌─ central · cadena_central · 20:04:17.380
+│ SELECT count(*) AS ventas_a FROM global.sale WHERE store_id = '00000000-0000-0000-0000-00000000000a';
 └─ resultado:
-sale_id total
-------- -----
-B1FE0B1D-23E0-43CB-A136-A54299A2768A 30.0000
+ ventas_a 
+----------
+       36
+(1 row)
+
+
+>>> 8) Consolidación: A se actualiza, B queda en la bitácora con error; el reporte local sigue disponible (atrasado)
+
+┌─ central · cadena_central · 20:04:17.811
+│ SELECT * FROM consolidar_ventas();
+│ SELECT coalesce(sucursal::text, 'TOTAL') AS sucursal, sum(ventas) AS ventas, sum(importe) AS importe
+│ FROM v_reporte_ventas_local GROUP BY ROLLUP (sucursal) ORDER BY 1;
+└─ resultado:
+ sucursal |                    resultado                     
+----------+--------------------------------------------------
+ A        | OK: 5 ventas y 5 partidas nuevas
+ B        | ERROR 08001: could not connect to server "suc_b"
+(2 rows)
+
+ sucursal | ventas |  importe   
+----------+--------+------------
+ A        |     36 |  6133.8000
+ B        |     31 |  4317.7000
+ TOTAL    |     67 | 10451.5000
+(3 rows)
+

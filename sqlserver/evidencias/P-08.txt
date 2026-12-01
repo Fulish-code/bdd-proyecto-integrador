@@ -1,0 +1,159 @@
+P-08 · Restablecer la comunicación
+========================================================================
+Ejecutado: 2026-11-30 20:49:03
+
+>>> Se restablece la red de sucursalb
+$ podman network connect --alias sucursalb --ip 10.89.1.14 bdd-red-sqlserver ss-sucursalb
+reconectado a las 20:49:03
+
+>>> Tiempo hasta que el cambio pendiente llegó a B (sin intervención manual): 83244 ms
+
+>>> 1) El cambio pendiente llegó a B y ya no quedan comandos por entregar
+
+┌─ sucursalb · SucursalB · 20:50:26.605
+│ SELECT sku, price FROM dbo.product WHERE sku = 'LAC-001';
+└─ resultado:
+sku price
+--- -----
+LAC-001 30.00
+
+(1 rows affected)
+
+┌─ distribuidor · distribution · 20:50:26.794
+│ EXEC sp_replmonitorsubscriptionpendingcmds @publisher = N'$(PUBLISHER)', @publisher_db = N'CadenaCentral', @publication = N'pub_catalogo',
+│      @subscriber = N'$(SUB_B)', @subscriber_db = N'SucursalB', @subscription_type = 0;
+│ SELECT TOP 6 h.time, LEFT(h.comments, 140) AS comments
+│ FROM dbo.MSdistribution_history h JOIN dbo.MSdistribution_agents a ON a.id = h.agent_id
+│ WHERE a.subscriber_db = 'SucursalB' ORDER BY h.time DESC;
+└─ resultado:
+pendingcmdcount estimatedprocesstime
+--------------- --------------------
+0 0
+time comments
+---- --------
+2026-11-30 20:50:25.957 1 transaction(s) with 1 command(s) were delivered.
+2026-11-30 20:50:25.913 Initializing
+2026-11-30 20:50:01.203 Agent 'central-CadenaCentral-pub_catalogo-SUCURSALB-4' is retrying after an error. 0 retries attempted. See agent job history in the Jobs fo
+2026-11-30 20:49:21.443 TCP Provider: An existing connection was forcibly closed by the remote host.
+2026-11-30 20:46:45.260 1 transaction(s) with 1 command(s) were delivered.
+2026-11-30 20:46:29.753 Delivered snapshot from the 'unc\CENTRAL_CADENACENTRAL_PUB_CATALOGO\20261130204614\' sub-folder in 622 milliseconds
+
+(6 rows affected)
+
+>>> 2) Las consultas en vivo vuelven a funcionar y la consolidación recupera la venta hecha durante la partición
+
+┌─ central · CadenaCentral · 20:50:26.973
+│ EXEC dbo.sp_consolidar_ventas;
+│ SELECT COALESCE(sucursal, 'TOTAL') AS sucursal, SUM(ventas) AS ventas, SUM(importe) AS importe FROM dbo.v_reporte_ventas GROUP BY ROLLUP(sucursal);
+│ SELECT COALESCE(sucursal, 'TOTAL') AS sucursal, SUM(ventas) AS ventas, SUM(importe) AS importe FROM dbo.v_reporte_ventas_local GROUP BY ROLLUP(sucursal);
+│ SELECT TOP 6 cuando, sucursal, LEFT(resultado, 90) AS resultado FROM dbo.rep_bitacora ORDER BY id DESC;
+└─ resultado:
+sucursal resultado
+-------- ---------
+A OK: 0 ventas y 0 partidas nuevas
+sucursal resultado
+-------- ---------
+B OK: 1 ventas y 1 partidas nuevas
+sucursal ventas importe
+-------- ------ -------
+A 36 5808.7000
+B 32 5787.1000
+TOTAL 68 11595.8000
+
+(3 rows affected)
+sucursal ventas importe
+-------- ------ -------
+A 36 5808.7000
+B 32 5787.1000
+TOTAL 68 11595.8000
+
+(3 rows affected)
+cuando sucursal resultado
+------ -------- ---------
+2026-11-30 20:50:27 -07:00 B OK: 1 ventas y 1 partidas nuevas
+2026-11-30 20:50:27 -07:00 A OK: 0 ventas y 0 partidas nuevas
+2026-11-30 20:49:03 -07:00 B ERROR 2: Named Pipes Provider: Could not open a connection to SQL Server [2]. 
+2026-11-30 20:48:58 -07:00 A OK: 5 ventas y 5 partidas nuevas
+2026-11-30 20:46:38 -07:00 B OK: 1 ventas y 2 partidas nuevas
+2026-11-30 20:46:38 -07:00 A OK: 1 ventas y 2 partidas nuevas
+
+(6 rows affected)
+
+>>> 3) Integridad: el catálogo es idéntico en los tres nodos (suma de verificación)
+
+┌─ central · CadenaCentral · 20:50:27.300
+│ SELECT COUNT(*) AS productos, CHECKSUM_AGG(CHECKSUM(product_id, sku, name, supplier_id, price)) AS checksum_product,
+│        (SELECT CHECKSUM_AGG(CHECKSUM(*)) FROM dbo.customer_general) AS checksum_customer FROM dbo.product;
+└─ resultado:
+productos checksum_product checksum_customer
+--------- ---------------- -----------------
+21 1347686592 1210049135
+
+(1 rows affected)
+
+┌─ sucursala · SucursalA · 20:50:27.487
+│ SELECT COUNT(*) AS productos, CHECKSUM_AGG(CHECKSUM(product_id, sku, name, supplier_id, price)) AS checksum_product,
+│        (SELECT CHECKSUM_AGG(CHECKSUM(*)) FROM dbo.customer_general) AS checksum_customer FROM dbo.product;
+└─ resultado:
+productos checksum_product checksum_customer
+--------- ---------------- -----------------
+21 1347686592 1210049135
+
+(1 rows affected)
+
+┌─ sucursalb · SucursalB · 20:50:27.695
+│ SELECT COUNT(*) AS productos, CHECKSUM_AGG(CHECKSUM(product_id, sku, name, supplier_id, price)) AS checksum_product,
+│        (SELECT CHECKSUM_AGG(CHECKSUM(*)) FROM dbo.customer_general) AS checksum_customer FROM dbo.product;
+└─ resultado:
+productos checksum_product checksum_customer
+--------- ---------------- -----------------
+21 1347686592 1210049135
+
+(1 rows affected)
+
+>>> 4) Validación oficial de la replicación (filas y suma de verificación por artículo en cada suscriptor)
+
+┌─ central · CadenaCentral · 20:50:27.916
+│ EXEC sp_publication_validation @publication = N'pub_catalogo', @rowcount_only = 2;
+└─ resultado:
+Generated expected rowcount value of 5 and expected checksum value of -2840270727 for supplier.
+Generated expected rowcount value of 2 and expected checksum value of -1826864285 for store.
+Generated expected rowcount value of 21 and expected checksum value of -2971211887 for product.
+Generated expected rowcount value of 15 and expected checksum value of 738264566 for customer_general.
+
+┌─ distribuidor · distribution · 20:51:08.270
+│ SELECT TOP 8 a.subscriber_db, h.time, LEFT(h.comments, 110) AS comments
+│ FROM dbo.MSdistribution_history h JOIN dbo.MSdistribution_agents a ON a.id = h.agent_id
+│ WHERE h.comments LIKE '%validation%' ORDER BY h.time DESC;
+└─ resultado:
+subscriber_db time comments
+------------- ---- --------
+SucursalB 2026-11-30 20:50:31.023 Table 'customer_general' passed rowcount (15) and checksum validation. Checksum is not compared for any text o
+SucursalB 2026-11-30 20:50:31.013 Table 'product' passed rowcount (21) and checksum validation. Checksum is not compared for any text or image c
+SucursalB 2026-11-30 20:50:31.003 Table 'store' passed rowcount (2) and checksum validation. Checksum is not compared for any text or image colu
+SucursalB 2026-11-30 20:50:30.997 Table 'supplier' passed rowcount (5) and checksum validation. Checksum is not compared for any text or image c
+SucursalA 2026-11-30 20:50:30.530 Table 'customer_general' passed rowcount (15) and checksum validation. Checksum is not compared for any text o
+SucursalA 2026-11-30 20:50:30.517 Table 'product' passed rowcount (21) and checksum validation. Checksum is not compared for any text or image c
+SucursalA 2026-11-30 20:50:30.497 Table 'store' passed rowcount (2) and checksum validation. Checksum is not compared for any text or image colu
+SucursalA 2026-11-30 20:50:30.473 Table 'supplier' passed rowcount (5) and checksum validation. Checksum is not compared for any text or image c
+
+(8 rows affected)
+
+>>> 5) Auditoría de inventario (solo filas con diferencia distinta de 0)
+
+┌─ sucursala · SucursalA · 20:51:08.481
+│ SELECT sku, balance, esperado, diferencia FROM dbo.v_auditoria_stock WHERE diferencia <> 0;
+└─ resultado:
+sku balance esperado diferencia
+--- ------- -------- ----------
+LAC-002 .00 -1.00 1.00
+
+(1 rows affected)
+
+┌─ sucursalb · SucursalB · 20:51:08.674
+│ SELECT sku, balance, esperado, diferencia FROM dbo.v_auditoria_stock WHERE diferencia <> 0;
+└─ resultado:
+sku balance esperado diferencia
+--- ------- -------- ----------
+
+(0 rows affected)

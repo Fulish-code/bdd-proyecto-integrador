@@ -1,0 +1,24 @@
+TITULO P-05 · Reconstruir la entidad fragmentada verticalmente (customer)
+NOTA Los dos fragmentos verticales en Central
+SQL central CadenaCentral
+SELECT TOP 3 * FROM dbo.customer_general ORDER BY last_name;
+SELECT TOP 3 c.* FROM dbo.customer_contact c JOIN dbo.customer_general g ON g.customer_id = c.customer_id ORDER BY g.last_name;
+FIN
+NOTA Reconstrucción: customer = customer_general ⟕ customer_contact por customer_id
+SQL central CadenaCentral
+SELECT TOP 3 customer_id, first_name, last_name, phone_number, email, rfc FROM dbo.customer ORDER BY last_name;
+SELECT (SELECT COUNT(*) FROM dbo.customer_general) AS generales, (SELECT COUNT(*) FROM dbo.customer_contact) AS contactos,
+       (SELECT COUNT(*) FROM dbo.customer) AS reconstruidos,
+       (SELECT COUNT(*) FROM dbo.customer_general g WHERE NOT EXISTS (SELECT 1 FROM dbo.customer_contact c WHERE c.customer_id = g.customer_id)) AS sin_contacto;
+FIN
+NOTA En la sucursal solo existe el fragmento general (no hay datos de contacto)
+SQL sucursala SucursalA
+SELECT COLUMN_NAME, DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'customer_general' ORDER BY ORDINAL_POSITION;
+SELECT OBJECT_ID('dbo.customer_contact') AS customer_contact_en_sucursal;
+FIN
+NOTA Fragmentación MIXTA de stock: π balance (cada sucursal) ⋈ π min/max (Central)
+SQL central CadenaCentral
+SELECT sucursal, sku, balance, min_stock, max_stock, bajo_minimo FROM dbo.v_stock WHERE sku IN ('ABR-001','LAC-002') ORDER BY sku, sucursal;
+SELECT sucursal, COUNT(*) AS productos, SUM(bajo_minimo) AS bajo_minimo, SUM(CASE WHEN balance IS NULL THEN 1 ELSE 0 END) AS sin_fragmento_operativo
+FROM dbo.v_stock GROUP BY sucursal;
+FIN

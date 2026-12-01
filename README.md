@@ -14,6 +14,10 @@ infra/instalar.sh          # crea los 4 nodos en contenedores (podman), replica 
 pruebas/ejecutar.sh        # matriz de pruebas P-01 … P-09 → evidencias/
 ```
 
+> **Versión SQL Server.** La carpeta [`sqlserver/`](sqlserver/README.md) tiene la misma solución con la
+> arquitectura exacta del enunciado (Publisher y Distributor en dos instancias de SQL Server 2022, suscriptores
+> push, servidores vinculados, SSMS) e instaladores para **Windows** y **Linux** que instalan sus dependencias.
+
 | Carpeta | Contenido |
 |---|---|
 | [`docs/REPORTE_TECNICO.md`](docs/REPORTE_TECNICO.md) | Reporte técnico completo (diseño, pruebas, CAP, conclusiones) |

@@ -1,0 +1,135 @@
+P-07 · Interrumpir la comunicación (Sucursal B aislada de la red)
+========================================================================
+Ejecutado: 2026-11-30 20:47:05
+
+>>> Se aísla sucursalb de la red
+$ podman network disconnect bdd-red-sqlserver ss-sucursalb
+desconectado a las 20:47:05
+
+>>> 1) Central modifica el catálogo durante la partición
+
+┌─ central · CadenaCentral · 20:47:05.557
+│ UPDATE dbo.product SET price = 30.00 WHERE sku = 'LAC-001';
+│ SELECT sku, price FROM dbo.product WHERE sku = 'LAC-001';
+└─ resultado:
+
+(1 rows affected)
+sku price
+--- -----
+LAC-001 30.00
+
+(1 rows affected)
+
+>>> 2) Sucursal A recibe el cambio; Sucursal B conserva el precio anterior
+
+┌─ sucursala · SucursalA · 20:47:21.050
+│ SELECT sku, price FROM dbo.product WHERE sku = 'LAC-001';
+└─ resultado:
+sku price
+--- -----
+LAC-001 30.00
+
+(1 rows affected)
+
+┌─ sucursalb · SucursalB · 20:47:21.343
+│ SELECT sku, price FROM dbo.product WHERE sku = 'LAC-001';
+└─ resultado:
+sku price
+--- -----
+LAC-001 28.50
+
+(1 rows affected)
+
+>>> 3) En el distribuidor: comandos pendientes de entregar a cada suscriptor
+
+┌─ distribuidor · distribution · 20:47:21.565
+│ EXEC sp_replmonitorsubscriptionpendingcmds @publisher = N'$(PUBLISHER)', @publisher_db = N'CadenaCentral', @publication = N'pub_catalogo',
+│      @subscriber = N'$(SUB_A)', @subscriber_db = N'SucursalA', @subscription_type = 0;
+│ EXEC sp_replmonitorsubscriptionpendingcmds @publisher = N'$(PUBLISHER)', @publisher_db = N'CadenaCentral', @publication = N'pub_catalogo',
+│      @subscriber = N'$(SUB_B)', @subscriber_db = N'SucursalB', @subscription_type = 0;
+└─ resultado:
+pendingcmdcount estimatedprocesstime
+--------------- --------------------
+0 0
+pendingcmdcount estimatedprocesstime
+--------------- --------------------
+1 0
+
+>>> 4) Sucursal B sigue vendiendo (operación local)… con el precio ANTERIOR de LAC-001
+
+┌─ sucursalb · SucursalB · 20:47:21.818
+│ DECLARE @id UNIQUEIDENTIFIER;
+│ EXEC dbo.sp_registrar_venta @username = 'cajero2.b', @items = N'[{"sku":"LAC-001","amount":4}]', @sale_id = @id OUTPUT;
+│ SELECT p.sku, d.amount, d.price AS precio_cobrado FROM dbo.sale_detail d JOIN dbo.product p ON p.product_id = d.product_id WHERE d.sale_id = @id;
+└─ resultado:
+sale_id total
+------- -----
+D84FC1C2-7C90-403B-B22F-5792C5175D82 114.0000
+sku amount precio_cobrado
+--- ------ --------------
+LAC-001 4.00 28.50
+
+(1 rows affected)
+
+>>> 5) Sucursal A sigue operando con normalidad (ya con el precio nuevo)
+
+┌─ sucursala · SucursalA · 20:47:22.024
+│ EXEC dbo.sp_registrar_venta @username = 'cajero2.a', @items = N'[{"sku":"LAC-001","amount":1}]';
+└─ resultado:
+sale_id total
+------- -----
+2E2C99A5-065A-4958-88EB-7859BF1211A1 30.0000
+
+>>> 6) Las consultas de Central que necesitan a B fallan
+
+┌─ central · CadenaCentral · 20:47:22.150
+│ SELECT sucursal, SUM(ventas) AS ventas FROM dbo.v_reporte_ventas GROUP BY sucursal;
+└─ resultado:
+Msg 7399, Level 16, State 1, Server central, Line 1
+The OLE DB provider "MSOLEDBSQL" for linked server "SUC_B" reported an error. Execution terminated by the provider because a resource limit was reached.
+Msg 7320, Level 16, State 2, Server central, Line 1
+Cannot execute the query "SET XACT_ABORT OFF" against OLE DB provider "MSOLEDBSQL" for linked server "SUC_B". 
+OLE DB provider "MSOLEDBSQL" for linked server "SUC_B" returned message "Query timeout expired".
+
+>>> 7) Aunque el filtro solo necesita a A, la vista particionada distribuida de SQL Server abre la conexión con todos sus miembros: también falla
+
+┌─ central · CadenaCentral · 20:48:52.394
+│ SELECT COUNT(*) AS ventas_A FROM dbo.v_sale WHERE store_id = '00000000-0000-0000-0000-00000000000A';
+└─ resultado:
+HResult 0x2, Level 16, State 1
+Named Pipes Provider: Could not open a connection to SQL Server [2]. 
+OLE DB provider "MSOLEDBSQL" for linked server "SUC_B" returned message "Login timeout expired".
+OLE DB provider "MSOLEDBSQL" for linked server "SUC_B" returned message "A network-related or instance-specific error has occurred while establishing a connection to SQL Server. Server is not found or not accessible. Check if instance name is correct and if SQL Server is configured to allow remote connections. For more information see SQL Server Books Online.".
+
+>>> 8) Consultando directamente el fragmento de A por su servidor vinculado sí funciona
+
+┌─ central · CadenaCentral · 20:48:57.686
+│ SELECT COUNT(*) AS ventas_A FROM SUC_A.SucursalA.dbo.sale;
+└─ resultado:
+ventas_A
+--------
+36
+
+(1 rows affected)
+
+>>> 9) Consolidación: A se actualiza, B queda registrado como error; el reporte local sigue disponible (atrasado)
+
+┌─ central · CadenaCentral · 20:48:57.921
+│ EXEC dbo.sp_consolidar_ventas;
+│ SELECT COALESCE(sucursal, 'TOTAL') AS sucursal, SUM(ventas) AS ventas, SUM(importe) AS importe FROM dbo.v_reporte_ventas_local GROUP BY ROLLUP(sucursal);
+└─ resultado:
+sucursal resultado
+-------- ---------
+A OK: 5 ventas y 5 partidas nuevas
+OLE DB provider "MSOLEDBSQL" for linked server "SUC_B" returned message "Login timeout expired".
+OLE DB provider "MSOLEDBSQL" for linked server "SUC_B" returned message "A network-related or instance-specific error has occurred while establishing a connection to SQL Server. Server is not found or not accessible. Check if instance name is correct and if SQL Server is configured to allow remote connections. For more information see SQL Server Books Online.".
+sucursal resultado
+-------- ---------
+B ERROR 2: Named Pipes Provider: Could not open a connection to SQL Server [2]. 
+sucursal ventas importe
+-------- ------ -------
+A 36 5808.7000
+B 31 5673.1000
+TOTAL 67 11481.8000
+
+(3 rows affected)

@@ -1,0 +1,23 @@
+TITULO P-01 · Insertar una venta en Sucursal A
+NOTA Existencias antes de la venta
+SQL sucursala SucursalA
+SELECT p.sku, s.balance FROM dbo.stock s JOIN dbo.product p ON p.product_id = s.product_id
+WHERE p.sku IN ('ABR-001','BEB-002') ORDER BY p.sku;
+SELECT COUNT(*) AS ventas_en_fragmento_A FROM dbo.sale;
+FIN
+NOTA Venta: 2 × ABR-001 + 3 × BEB-002 a la clienta con RFC LOVA900312AB1 (una sola transacción)
+SQL sucursala SucursalA
+DECLARE @id UNIQUEIDENTIFIER;
+EXEC dbo.sp_registrar_venta @username = 'cajero1.a',
+     @items = N'[{"sku":"ABR-001","amount":2},{"sku":"BEB-002","amount":3}]',
+     @rfc = 'LOVA900312AB1', @sale_id = @id OUTPUT;
+SELECT sale_id, store_id, username, cliente, total, partidas FROM dbo.v_venta_total WHERE sale_id = @id;
+SELECT p.sku, d.amount, d.price FROM dbo.sale_detail d JOIN dbo.product p ON p.product_id = d.product_id WHERE d.sale_id = @id;
+FIN
+NOTA Después: ABR-001 bajó 2, BEB-002 bajó 3 y la venta está en el fragmento de A
+SQL sucursala SucursalA
+SELECT p.sku, s.balance FROM dbo.stock s JOIN dbo.product p ON p.product_id = s.product_id
+WHERE p.sku IN ('ABR-001','BEB-002') ORDER BY p.sku;
+SELECT COUNT(*) AS ventas_en_fragmento_A FROM dbo.sale;
+SELECT sku, entradas, vendido, balance, diferencia FROM dbo.v_auditoria_stock WHERE sku IN ('ABR-001','BEB-002');
+FIN

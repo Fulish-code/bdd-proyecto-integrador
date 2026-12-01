@@ -1,0 +1,45 @@
+TITULO P-04 · Modificar un producto en el nodo que publica el catálogo
+NOTA Antes: ABR-003 en Central y en las dos sucursales
+SQL central CadenaCentral
+SELECT sku, name, price FROM dbo.product WHERE sku IN ('ABR-003','NUE-001');
+FIN
+SQL sucursala SucursalA
+SELECT sku, name, price FROM dbo.product WHERE sku IN ('ABR-003','NUE-001');
+FIN
+SQL sucursalb SucursalB
+SELECT sku, name, price FROM dbo.product WHERE sku IN ('ABR-003','NUE-001');
+FIN
+NOTA Cambio en Central: sube el precio de ABR-003 y se da de alta NUE-001
+SQL central CadenaCentral
+UPDATE dbo.product SET price = 52.40 WHERE sku = 'ABR-003';
+INSERT dbo.product (sku, name, supplier_id, price)
+SELECT 'NUE-001', N'Galletas integrales 300 g', supplier_id, 41.00 FROM dbo.supplier WHERE name = N'Distribuidora del Pacífico';
+FIN
+CRONO_INICIO
+ESPERAR_HASTA sucursala 120 41.00 :: SELECT price FROM SucursalA.dbo.product WHERE sku = 'NUE-001'
+ESPERAR_HASTA sucursalb 120 41.00 :: SELECT price FROM SucursalB.dbo.product WHERE sku = 'NUE-001'
+CRONO_FIN Latencia medida Central → Distribuidor → Sucursales
+NOTA Después: el cambio llegó a ambos suscriptores
+SQL sucursala SucursalA
+SELECT sku, name, price FROM dbo.product WHERE sku IN ('ABR-003','NUE-001');
+FIN
+SQL sucursalb SucursalB
+SELECT sku, name, price FROM dbo.product WHERE sku IN ('ABR-003','NUE-001');
+FIN
+NOTA Token de seguimiento: latencia Publisher → Distributor → Suscriptor medida por SQL Server
+SQL central CadenaCentral
+DECLARE @t INT;
+EXEC sys.sp_posttracertoken @publication = N'pub_catalogo', @tracer_token_id = @t OUTPUT;
+WAITFOR DELAY '00:00:10';
+EXEC sys.sp_helptracertokenhistory @publication = N'pub_catalogo', @tracer_id = @t;
+FIN
+NOTA Historial del agente de distribución en el distribuidor
+SQL distribuidor distribution
+SELECT TOP 4 a.subscriber_db, h.time, LEFT(h.comments, 120) AS comments
+FROM dbo.MSdistribution_history h JOIN dbo.MSdistribution_agents a ON a.id = h.agent_id
+WHERE h.comments LIKE '%delivered%' ORDER BY h.time DESC;
+FIN
+NOTA La sucursal no puede modificar el catálogo (trigger NOT FOR REPLICATION)
+SQL sucursala SucursalA
+UPDATE dbo.product SET price = 1 WHERE sku = 'ABR-003';
+FIN

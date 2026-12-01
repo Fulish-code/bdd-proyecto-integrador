@@ -142,7 +142,7 @@ erDiagram
   sale_detail ||--o{ return_detail : "devuelto en"
 ```
 
-### 4.2 Esquema relacional (PK subrayada en el texto como **negrita**)
+### 4.2 Esquema relacional (clave primaria en **negrita**)
 
 - `supplier(`**supplier_id**`, name, phone_number, email)`
 - `store(`**store_id**`, code, name, address: address, phone_number, email)` — `address` es un tipo compuesto (calle, número, colonia, ciudad, estado, CP)

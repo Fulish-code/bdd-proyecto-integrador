@@ -1,1 +1,5 @@
 RETOMAR.md
+.ip_*
+# PDF y generador: no se suben
+docs/pdf/
+*.pdf

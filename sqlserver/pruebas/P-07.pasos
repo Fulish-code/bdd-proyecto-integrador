@@ -1,0 +1,50 @@
+TITULO P-07 · Interrumpir la comunicación (Sucursal B aislada de la red)
+RED_CORTAR sucursalb
+NOTA 1) Central modifica el catálogo durante la partición
+SQL central CadenaCentral
+UPDATE dbo.product SET price = 30.00 WHERE sku = 'LAC-001';
+SELECT sku, price FROM dbo.product WHERE sku = 'LAC-001';
+FIN
+ESPERAR_HASTA sucursala 120 30.00 :: SELECT price FROM SucursalA.dbo.product WHERE sku = 'LAC-001'
+ESPERAR 10
+NOTA 2) Sucursal A recibe el cambio; Sucursal B conserva el precio anterior
+SQL sucursala SucursalA
+SELECT sku, price FROM dbo.product WHERE sku = 'LAC-001';
+FIN
+SQL sucursalb SucursalB
+SELECT sku, price FROM dbo.product WHERE sku = 'LAC-001';
+FIN
+NOTA 3) En el distribuidor: comandos pendientes de entregar a cada suscriptor
+SQL distribuidor distribution
+EXEC sp_replmonitorsubscriptionpendingcmds @publisher = N'$(PUBLISHER)', @publisher_db = N'CadenaCentral', @publication = N'pub_catalogo',
+     @subscriber = N'$(SUB_A)', @subscriber_db = N'SucursalA', @subscription_type = 0;
+EXEC sp_replmonitorsubscriptionpendingcmds @publisher = N'$(PUBLISHER)', @publisher_db = N'CadenaCentral', @publication = N'pub_catalogo',
+     @subscriber = N'$(SUB_B)', @subscriber_db = N'SucursalB', @subscription_type = 0;
+FIN
+NOTA 4) Sucursal B sigue vendiendo (operación local)… con el precio ANTERIOR de LAC-001
+SQL sucursalb SucursalB
+DECLARE @id UNIQUEIDENTIFIER;
+EXEC dbo.sp_registrar_venta @username = 'cajero2.b', @items = N'[{"sku":"LAC-001","amount":4}]', @sale_id = @id OUTPUT;
+SELECT p.sku, d.amount, d.price AS precio_cobrado FROM dbo.sale_detail d JOIN dbo.product p ON p.product_id = d.product_id WHERE d.sale_id = @id;
+FIN
+NOTA 5) Sucursal A sigue operando con normalidad (ya con el precio nuevo)
+SQL sucursala SucursalA
+EXEC dbo.sp_registrar_venta @username = 'cajero2.a', @items = N'[{"sku":"LAC-001","amount":1}]';
+FIN
+NOTA 6) Las consultas de Central que necesitan a B fallan
+SQL central CadenaCentral
+SELECT sucursal, SUM(ventas) AS ventas FROM dbo.v_reporte_ventas GROUP BY sucursal;
+FIN
+NOTA 7) Aunque el filtro solo necesita a A, la vista particionada distribuida de SQL Server abre la conexión con todos sus miembros: también falla
+SQL central CadenaCentral
+SELECT COUNT(*) AS ventas_A FROM dbo.v_sale WHERE store_id = '00000000-0000-0000-0000-00000000000A';
+FIN
+NOTA 8) Consultando directamente el fragmento de A por su servidor vinculado sí funciona
+SQL central CadenaCentral
+SELECT COUNT(*) AS ventas_A FROM SUC_A.SucursalA.dbo.sale;
+FIN
+NOTA 9) Consolidación: A se actualiza, B queda registrado como error; el reporte local sigue disponible (atrasado)
+SQL central CadenaCentral
+EXEC dbo.sp_consolidar_ventas;
+SELECT COALESCE(sucursal, 'TOTAL') AS sucursal, SUM(ventas) AS ventas, SUM(importe) AS importe FROM dbo.v_reporte_ventas_local GROUP BY ROLLUP(sucursal);
+FIN

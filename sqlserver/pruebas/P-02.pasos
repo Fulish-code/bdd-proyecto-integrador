@@ -1,0 +1,17 @@
+TITULO P-02 · Insertar una venta en Sucursal B
+SQL sucursalb SucursalB
+DECLARE @id UNIQUEIDENTIFIER;
+EXEC dbo.sp_registrar_venta @username = 'cajero1.b',
+     @items = N'[{"sku":"LIM-001","amount":1},{"sku":"ABR-007","amount":1}]', @sale_id = @id OUTPUT;
+SELECT sale_id, store_id, username, cliente, total FROM dbo.v_venta_total WHERE sale_id = @id;
+SELECT store_id, COUNT(*) AS ventas FROM dbo.sale GROUP BY store_id;   -- en B solo hay ventas de B
+FIN
+NOTA El fragmento de B rechaza filas de A: el predicado de fragmentación es un CHECK
+SQL sucursalb SucursalB
+INSERT dbo.sale (store_id, user_id)
+SELECT '00000000-0000-0000-0000-00000000000A', user_id FROM dbo.user_account WHERE username = 'cajero1.b';
+FIN
+NOTA Desde Central, cada venta aparece en la rama de su sucursal de la vista particionada distribuida
+SQL central CadenaCentral
+SELECT st.code AS sucursal, COUNT(*) AS ventas FROM dbo.v_sale s JOIN dbo.store st ON st.store_id = s.store_id GROUP BY st.code;
+FIN

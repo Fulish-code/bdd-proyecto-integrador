@@ -1,0 +1,33 @@
+TITULO P-03 · Consultar ventas consolidadas
+NOTA Totales de cada sucursal consultados localmente
+SQL sucursala SucursalA
+SELECT COUNT(*) AS ventas, SUM(total) AS importe FROM dbo.v_venta_total;
+FIN
+SQL sucursalb SucursalB
+SELECT COUNT(*) AS ventas, SUM(total) AS importe FROM dbo.v_venta_total;
+FIN
+NOTA Reporte consolidado EN VIVO desde Central (servidores vinculados)
+SQL central CadenaCentral
+SELECT COALESCE(sucursal, 'TOTAL') AS sucursal, SUM(ventas) AS ventas, SUM(unidades) AS unidades, SUM(importe) AS importe
+FROM dbo.v_reporte_ventas GROUP BY ROLLUP(sucursal);
+-- Sin duplicados: cada sale_id aparece una sola vez en la unión de fragmentos
+SELECT COUNT(*) AS filas, COUNT(DISTINCT sale_id) AS ventas_distintas FROM dbo.v_sale;
+-- Top 5 productos de la cadena
+SELECT TOP 5 p.sku, p.name, SUM(d.amount) AS unidades, SUM(d.amount * d.price) AS importe
+FROM dbo.v_sale_detail d JOIN dbo.product p ON p.product_id = d.product_id
+GROUP BY p.sku, p.name ORDER BY importe DESC;
+FIN
+NOTA Plan: al filtrar por sucursal solo se consulta el servidor que corresponde (CHECK del fragmento)
+SQL central CadenaCentral
+SET SHOWPLAN_TEXT ON;
+GO
+SELECT COUNT(*) FROM dbo.v_sale WHERE store_id = '00000000-0000-0000-0000-00000000000A';
+GO
+SET SHOWPLAN_TEXT OFF;
+FIN
+NOTA Consolidación en tablas de reporte de Central y comparación
+SQL central CadenaCentral
+EXEC dbo.sp_consolidar_ventas;
+SELECT COALESCE(sucursal, 'TOTAL') AS sucursal, SUM(ventas) AS ventas, SUM(importe) AS importe
+FROM dbo.v_reporte_ventas_local GROUP BY ROLLUP(sucursal);
+FIN

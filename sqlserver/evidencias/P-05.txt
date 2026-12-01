@@ -1,0 +1,87 @@
+P-05 · Reconstruir la entidad fragmentada verticalmente (customer)
+========================================================================
+Ejecutado: 2026-11-30 20:46:51
+
+>>> Los dos fragmentos verticales en Central
+
+┌─ central · CadenaCentral · 20:46:51.531
+│ SELECT TOP 3 * FROM dbo.customer_general ORDER BY last_name;
+│ SELECT TOP 3 c.* FROM dbo.customer_contact c JOIN dbo.customer_general g ON g.customer_id = c.customer_id ORDER BY g.last_name;
+└─ resultado:
+customer_id first_name last_name rfc
+----------- ---------- --------- ---
+2FDC423E-F36B-1410-8EFB-007195B3A922 Olga Bojórquez Ríos BORO940509YZ4
+11DC423E-F36B-1410-8EFB-007195B3A922 Elena Castro Inzunza CAIE920930IJ5
+0EDC423E-F36B-1410-8EFB-007195B3A922 Daniel Félix Armenta FEAD870115GH4
+
+(3 rows affected)
+customer_id phone_number email
+----------- ------------ -----
+2FDC423E-F36B-1410-8EFB-007195B3A922 6671000015 cliente15@correo.mx
+11DC423E-F36B-1410-8EFB-007195B3A922 6681000005 cliente5@correo.mx
+0EDC423E-F36B-1410-8EFB-007195B3A922 6681000004 cliente4@correo.mx
+
+(3 rows affected)
+
+>>> Reconstrucción: customer = customer_general ⟕ customer_contact por customer_id
+
+┌─ central · CadenaCentral · 20:46:51.718
+│ SELECT TOP 3 customer_id, first_name, last_name, phone_number, email, rfc FROM dbo.customer ORDER BY last_name;
+│ SELECT (SELECT COUNT(*) FROM dbo.customer_general) AS generales, (SELECT COUNT(*) FROM dbo.customer_contact) AS contactos,
+│        (SELECT COUNT(*) FROM dbo.customer) AS reconstruidos,
+│        (SELECT COUNT(*) FROM dbo.customer_general g WHERE NOT EXISTS (SELECT 1 FROM dbo.customer_contact c WHERE c.customer_id = g.customer_id)) AS sin_contacto;
+└─ resultado:
+customer_id first_name last_name phone_number email rfc
+----------- ---------- --------- ------------ ----- ---
+2FDC423E-F36B-1410-8EFB-007195B3A922 Olga Bojórquez Ríos 6671000015 cliente15@correo.mx BORO940509YZ4
+11DC423E-F36B-1410-8EFB-007195B3A922 Elena Castro Inzunza 6681000005 cliente5@correo.mx CAIE920930IJ5
+0EDC423E-F36B-1410-8EFB-007195B3A922 Daniel Félix Armenta 6681000004 cliente4@correo.mx FEAD870115GH4
+
+(3 rows affected)
+generales contactos reconstruidos sin_contacto
+--------- --------- ------------- ------------
+15 15 15 0
+
+(1 rows affected)
+
+>>> En la sucursal solo existe el fragmento general (no hay datos de contacto)
+
+┌─ sucursala · SucursalA · 20:46:51.962
+│ SELECT COLUMN_NAME, DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'customer_general' ORDER BY ORDINAL_POSITION;
+│ SELECT OBJECT_ID('dbo.customer_contact') AS customer_contact_en_sucursal;
+└─ resultado:
+COLUMN_NAME DATA_TYPE
+----------- ---------
+customer_id uniqueidentifier
+first_name nvarchar
+last_name nvarchar
+rfc varchar
+
+(4 rows affected)
+customer_contact_en_sucursal
+----------------------------
+NULL
+
+(1 rows affected)
+
+>>> Fragmentación MIXTA de stock: π balance (cada sucursal) ⋈ π min/max (Central)
+
+┌─ central · CadenaCentral · 20:46:52.211
+│ SELECT sucursal, sku, balance, min_stock, max_stock, bajo_minimo FROM dbo.v_stock WHERE sku IN ('ABR-001','LAC-002') ORDER BY sku, sucursal;
+│ SELECT sucursal, COUNT(*) AS productos, SUM(bajo_minimo) AS bajo_minimo, SUM(CASE WHEN balance IS NULL THEN 1 ELSE 0 END) AS sin_fragmento_operativo
+│ FROM dbo.v_stock GROUP BY sucursal;
+└─ resultado:
+sucursal sku balance min_stock max_stock bajo_minimo
+-------- --- ------- --------- --------- -----------
+A ABR-001 39.00 10.00 60.00 0
+B ABR-001 43.00 10.00 60.00 0
+A LAC-002 1.00 10.00 60.00 1
+B LAC-002 1.00 10.00 60.00 1
+
+(4 rows affected)
+sucursal productos bajo_minimo sin_fragmento_operativo
+-------- --------- ----------- -----------------------
+A 20 1 0
+B 20 1 0
+
+(2 rows affected)

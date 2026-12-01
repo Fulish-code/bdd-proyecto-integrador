@@ -1,0 +1,37 @@
+TITULO P-09 · Venta con producto inexistente o existencias insuficientes
+NOTA Producto inexistente
+SQL sucursala SucursalA
+EXEC dbo.sp_registrar_venta @username = 'cajero1.a', @items = N'[{"sku":"ABR-001","amount":1},{"sku":"XXX-999","amount":1}]';
+FIN
+NOTA Existencias insuficientes en UNA partida: la venta completa se revierte (atomicidad)
+SQL sucursala SucursalA
+SELECT (SELECT COUNT(*) FROM dbo.sale) AS ventas_antes, (SELECT balance FROM dbo.v_auditoria_stock WHERE sku = 'ABR-001') AS abr001_antes;
+BEGIN TRY
+  EXEC dbo.sp_registrar_venta @username = 'cajero1.a', @items = N'[{"sku":"ABR-001","amount":1},{"sku":"BEB-001","amount":9999}]';
+END TRY BEGIN CATCH SELECT ERROR_NUMBER() AS error, ERROR_MESSAGE() AS mensaje; END CATCH
+SELECT (SELECT COUNT(*) FROM dbo.sale) AS ventas_despues, (SELECT balance FROM dbo.v_auditoria_stock WHERE sku = 'ABR-001') AS abr001_despues;
+FIN
+NOTA Cantidad inválida, usuario o cliente inexistente
+SQL sucursala SucursalA
+BEGIN TRY EXEC dbo.sp_registrar_venta 'cajero1.a', N'[{"sku":"ABR-001","amount":-2}]'; END TRY BEGIN CATCH SELECT ERROR_MESSAGE() AS cantidad_negativa; END CATCH
+BEGIN TRY EXEC dbo.sp_registrar_venta 'nadie', N'[{"sku":"ABR-001","amount":1}]'; END TRY BEGIN CATCH SELECT ERROR_MESSAGE() AS usuario; END CATCH
+BEGIN TRY EXEC dbo.sp_registrar_venta 'cajero1.a', N'[{"sku":"ABR-001","amount":1}]', 'XAXX010101000'; END TRY BEGIN CATCH SELECT ERROR_MESSAGE() AS cliente; END CATCH
+FIN
+NOTA Las restricciones de la base protegen aunque se salte el procedimiento
+SQL sucursala SucursalA
+INSERT dbo.sale_detail (sale_id, product_id, amount, price) SELECT TOP 1 sale_id, NEWID(), 1, 10 FROM dbo.sale;
+FIN
+SQL sucursala SucursalA
+UPDATE dbo.stock SET balance = -5 WHERE product_id = (SELECT product_id FROM dbo.product WHERE sku = 'ABR-001');
+FIN
+SQL sucursala SucursalA
+INSERT dbo.stock (store_id, product_id, balance) SELECT TOP 1 '00000000-0000-0000-0000-00000000000B', product_id, 1 FROM dbo.product;
+FIN
+NOTA Devoluciones: no se puede devolver más de lo vendido; una devolución válida regresa existencias
+SQL sucursala SucursalA
+DECLARE @v UNIQUEIDENTIFIER = (SELECT TOP 1 d.sale_id FROM dbo.sale_detail d JOIN dbo.product p ON p.product_id = d.product_id WHERE p.sku = 'ABR-001' AND d.amount = 2);
+BEGIN TRY EXEC dbo.sp_registrar_devolucion 'cajero1.a', @v, 'ABR-001', 5; END TRY
+BEGIN CATCH IF XACT_STATE() <> 0 ROLLBACK; SELECT ERROR_MESSAGE() AS devolucion_excesiva; END CATCH
+EXEC dbo.sp_registrar_devolucion 'cajero1.a', @v, 'ABR-001', 1;
+SELECT sku, balance, devuelto, diferencia FROM dbo.v_auditoria_stock WHERE sku = 'ABR-001';
+FIN

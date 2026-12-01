@@ -1,0 +1,111 @@
+P-04 · Modificar un producto en el nodo que publica el catálogo
+========================================================================
+Ejecutado: 2026-11-30 20:46:37
+
+>>> Antes: ABR-003 en Central y en las dos sucursales
+
+┌─ central · CadenaCentral · 20:46:37.705
+│ SELECT sku, name, price FROM dbo.product WHERE sku IN ('ABR-003','NUE-001');
+└─ resultado:
+sku name price
+--- ---- -----
+ABR-003 Aceite vegetal 900 ml 48.90
+
+(1 rows affected)
+
+┌─ sucursala · SucursalA · 20:46:37.926
+│ SELECT sku, name, price FROM dbo.product WHERE sku IN ('ABR-003','NUE-001');
+└─ resultado:
+sku name price
+--- ---- -----
+ABR-003 Aceite vegetal 900 ml 48.90
+
+(1 rows affected)
+
+┌─ sucursalb · SucursalB · 20:46:38.142
+│ SELECT sku, name, price FROM dbo.product WHERE sku IN ('ABR-003','NUE-001');
+└─ resultado:
+sku name price
+--- ---- -----
+ABR-003 Aceite vegetal 900 ml 48.90
+
+(1 rows affected)
+
+>>> Cambio en Central: sube el precio de ABR-003 y se da de alta NUE-001
+
+┌─ central · CadenaCentral · 20:46:38.339
+│ UPDATE dbo.product SET price = 52.40 WHERE sku = 'ABR-003';
+│ INSERT dbo.product (sku, name, supplier_id, price)
+│ SELECT 'NUE-001', N'Galletas integrales 300 g', supplier_id, 41.00 FROM dbo.supplier WHERE name = N'Distribuidora del Pacífico';
+└─ resultado:
+
+(1 rows affected)
+
+(1 rows affected)
+
+>>> Latencia medida Central → Distribuidor → Sucursales: 1676 ms
+
+>>> Después: el cambio llegó a ambos suscriptores
+
+┌─ sucursala · SucursalA · 20:46:40.268
+│ SELECT sku, name, price FROM dbo.product WHERE sku IN ('ABR-003','NUE-001');
+└─ resultado:
+sku name price
+--- ---- -----
+ABR-003 Aceite vegetal 900 ml 52.40
+NUE-001 Galletas integrales 300 g 41.00
+
+(2 rows affected)
+
+┌─ sucursalb · SucursalB · 20:46:40.472
+│ SELECT sku, name, price FROM dbo.product WHERE sku IN ('ABR-003','NUE-001');
+└─ resultado:
+sku name price
+--- ---- -----
+ABR-003 Aceite vegetal 900 ml 52.40
+NUE-001 Galletas integrales 300 g 41.00
+
+(2 rows affected)
+
+>>> Token de seguimiento: latencia Publisher → Distributor → Suscriptor medida por SQL Server
+
+┌─ central · CadenaCentral · 20:46:40.653
+│ DECLARE @t INT;
+│ EXEC sys.sp_posttracertoken @publication = N'pub_catalogo', @tracer_token_id = @t OUTPUT;
+│ WAITFOR DELAY '00:00:10';
+│ EXEC sys.sp_helptracertokenhistory @publication = N'pub_catalogo', @tracer_id = @t;
+└─ resultado:
+
+(1 rows affected)
+
+(1 rows affected)
+distributor_latency subscriber subscriber_db subscriber_latency overall_latency
+------------------- ---------- ------------- ------------------ ---------------
+3 SUCURSALB SucursalB 2 5
+3 SUCURSALA SucursalA 1 4
+
+(2 rows affected)
+
+>>> Historial del agente de distribución en el distribuidor
+
+┌─ distribuidor · distribution · 20:46:51.038
+│ SELECT TOP 4 a.subscriber_db, h.time, LEFT(h.comments, 120) AS comments
+│ FROM dbo.MSdistribution_history h JOIN dbo.MSdistribution_agents a ON a.id = h.agent_id
+│ WHERE h.comments LIKE '%delivered%' ORDER BY h.time DESC;
+└─ resultado:
+subscriber_db time comments
+------------- ---- --------
+SucursalB 2026-11-30 20:46:45.260 1 transaction(s) with 1 command(s) were delivered.
+SucursalA 2026-11-30 20:46:44.977 1 transaction(s) with 1 command(s) were delivered.
+SucursalB 2026-11-30 20:46:29.753 Delivered snapshot from the 'unc\CENTRAL_CADENACENTRAL_PUB_CATALOGO\20261130204614\' sub-folder in 622 milliseconds
+SucursalA 2026-11-30 20:46:29.497 Delivered snapshot from the 'unc\CENTRAL_CADENACENTRAL_PUB_CATALOGO\20261130204614\' sub-folder in 601 milliseconds
+
+(4 rows affected)
+
+>>> La sucursal no puede modificar el catálogo (trigger NOT FOR REPLICATION)
+
+┌─ sucursala · SucursalA · 20:46:51.282
+│ UPDATE dbo.product SET price = 1 WHERE sku = 'ABR-003';
+└─ resultado:
+Msg 50010, Level 16, State 1, Server sucursala, Procedure trg_product_ro, Line 2
+El catálogo de productos es de solo lectura en la sucursal; se modifica en Central.

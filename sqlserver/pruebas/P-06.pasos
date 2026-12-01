@@ -1,0 +1,67 @@
+TITULO P-06 · Operaciones concurrentes sobre existencias limitadas (LAC-002 en Sucursal A)
+NOTA Estado inicial: 1 unidad
+SQL sucursala SucursalA
+SELECT sku, entradas, vendido, balance, diferencia FROM dbo.v_auditoria_stock WHERE sku = 'LAC-002';
+FIN
+NOTA Caso 1 · sp_venta_ingenua (lee sin bloquear, espera 3 s, escribe): dos cajas venden 1 unidad a la vez
+PARALELO
+SQL sucursala SucursalA
+EXEC dbo.sp_venta_ingenua 'cajero1.a', 'LAC-002', 1, 3000;
+FIN
+SQL sucursala SucursalA
+EXEC dbo.sp_venta_ingenua 'cajero2.a', 'LAC-002', 1, 3000;
+FIN
+FIN PARALELO
+NOTA Resultado: las dos ventas pasaron; se vendieron 2 unidades de 1 (actualización perdida, diferencia = 1)
+SQL sucursala SucursalA
+SELECT sku, entradas, vendido, esperado, balance, diferencia FROM dbo.v_auditoria_stock WHERE sku = 'LAC-002';
+FIN
+NOTA Se repone 1 unidad para repetir el escenario con el procedimiento correcto (la diferencia queda como evidencia)
+SQL sucursala SucursalA
+EXEC dbo.sp_reabastecer 'LAC-002', 1;
+SELECT sku, balance, diferencia FROM dbo.v_auditoria_stock WHERE sku = 'LAC-002';
+FIN
+NOTA Caso 2 · sp_registrar_venta (UPDATE condicionado con UPDLOCK): la primera retiene la transacción 3 s
+PARALELO
+SQL sucursala SucursalA
+DECLARE @t0 DATETIME2 = SYSDATETIME();
+EXEC dbo.sp_registrar_venta @username = 'cajero1.a', @items = N'[{"sku":"LAC-002","amount":1}]', @demora_ms = 3000;
+SELECT DATEDIFF(MILLISECOND, @t0, SYSDATETIME()) AS ms;
+FIN
+SQL sucursala SucursalA
+DECLARE @t0 DATETIME2 = SYSDATETIME();
+BEGIN TRY
+  EXEC dbo.sp_registrar_venta @username = 'cajero2.a', @items = N'[{"sku":"LAC-002","amount":1}]';
+END TRY
+BEGIN CATCH
+  SELECT ERROR_NUMBER() AS error, ERROR_MESSAGE() AS mensaje, DATEDIFF(MILLISECOND, @t0, SYSDATETIME()) AS ms_esperando;
+END CATCH
+FIN
+FIN PARALELO
+NOTA Resultado: una sola venta; la segunda esperó el bloqueo, re-evaluó la existencia y se rechazó completa
+SQL sucursala SucursalA
+SELECT sku, entradas, vendido, esperado, balance, diferencia FROM dbo.v_auditoria_stock WHERE sku = 'LAC-002';
+FIN
+NOTA Caso 3 · procedimiento ingenuo dentro de transacciones SERIALIZABLE: SQL Server lo convierte en interbloqueo y elige una víctima
+SQL sucursala SucursalA
+EXEC dbo.sp_reabastecer 'LAC-002', 1;
+FIN
+PARALELO
+SQL sucursala SucursalA
+SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+BEGIN TRY
+  BEGIN TRANSACTION; EXEC dbo.sp_venta_ingenua 'cajero1.a', 'LAC-002', 1, 3000; COMMIT;
+END TRY
+BEGIN CATCH IF XACT_STATE() <> 0 ROLLBACK; SELECT ERROR_NUMBER() AS error, ERROR_MESSAGE() AS mensaje; END CATCH
+FIN
+SQL sucursala SucursalA
+SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+BEGIN TRY
+  BEGIN TRANSACTION; EXEC dbo.sp_venta_ingenua 'cajero2.a', 'LAC-002', 1, 3000; COMMIT;
+END TRY
+BEGIN CATCH IF XACT_STATE() <> 0 ROLLBACK; SELECT ERROR_NUMBER() AS error, ERROR_MESSAGE() AS mensaje; END CATCH
+FIN
+FIN PARALELO
+SQL sucursala SucursalA
+SELECT sku, entradas, vendido, esperado, balance, diferencia FROM dbo.v_auditoria_stock WHERE sku = 'LAC-002';
+FIN

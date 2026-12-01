@@ -1,0 +1,53 @@
+TITULO P-08 · Restablecer la comunicación
+RED_RESTAURAR sucursalb
+CRONO_INICIO
+ESPERAR_HASTA sucursalb 300 30.00 :: SELECT price FROM SucursalB.dbo.product WHERE sku = 'LAC-001'
+CRONO_FIN Tiempo hasta que el cambio pendiente llegó a B (sin intervención manual)
+NOTA 1) El cambio pendiente llegó a B y ya no quedan comandos por entregar
+SQL sucursalb SucursalB
+SELECT sku, price FROM dbo.product WHERE sku = 'LAC-001';
+FIN
+SQL distribuidor distribution
+EXEC sp_replmonitorsubscriptionpendingcmds @publisher = N'$(PUBLISHER)', @publisher_db = N'CadenaCentral', @publication = N'pub_catalogo',
+     @subscriber = N'$(SUB_B)', @subscriber_db = N'SucursalB', @subscription_type = 0;
+SELECT TOP 6 h.time, LEFT(h.comments, 140) AS comments
+FROM dbo.MSdistribution_history h JOIN dbo.MSdistribution_agents a ON a.id = h.agent_id
+WHERE a.subscriber_db = 'SucursalB' ORDER BY h.time DESC;
+FIN
+NOTA 2) Las consultas en vivo vuelven a funcionar y la consolidación recupera la venta hecha durante la partición
+SQL central CadenaCentral
+EXEC dbo.sp_consolidar_ventas;
+SELECT COALESCE(sucursal, 'TOTAL') AS sucursal, SUM(ventas) AS ventas, SUM(importe) AS importe FROM dbo.v_reporte_ventas GROUP BY ROLLUP(sucursal);
+SELECT COALESCE(sucursal, 'TOTAL') AS sucursal, SUM(ventas) AS ventas, SUM(importe) AS importe FROM dbo.v_reporte_ventas_local GROUP BY ROLLUP(sucursal);
+SELECT TOP 6 cuando, sucursal, LEFT(resultado, 90) AS resultado FROM dbo.rep_bitacora ORDER BY id DESC;
+FIN
+NOTA 3) Integridad: el catálogo es idéntico en los tres nodos (suma de verificación)
+SQL central CadenaCentral
+SELECT COUNT(*) AS productos, CHECKSUM_AGG(CHECKSUM(product_id, sku, name, supplier_id, price)) AS checksum_product,
+       (SELECT CHECKSUM_AGG(CHECKSUM(*)) FROM dbo.customer_general) AS checksum_customer FROM dbo.product;
+FIN
+SQL sucursala SucursalA
+SELECT COUNT(*) AS productos, CHECKSUM_AGG(CHECKSUM(product_id, sku, name, supplier_id, price)) AS checksum_product,
+       (SELECT CHECKSUM_AGG(CHECKSUM(*)) FROM dbo.customer_general) AS checksum_customer FROM dbo.product;
+FIN
+SQL sucursalb SucursalB
+SELECT COUNT(*) AS productos, CHECKSUM_AGG(CHECKSUM(product_id, sku, name, supplier_id, price)) AS checksum_product,
+       (SELECT CHECKSUM_AGG(CHECKSUM(*)) FROM dbo.customer_general) AS checksum_customer FROM dbo.product;
+FIN
+NOTA 4) Validación oficial de la replicación (filas y suma de verificación por artículo en cada suscriptor)
+SQL central CadenaCentral
+EXEC sp_publication_validation @publication = N'pub_catalogo', @rowcount_only = 2;
+FIN
+ESPERAR 40
+SQL distribuidor distribution
+SELECT TOP 8 a.subscriber_db, h.time, LEFT(h.comments, 110) AS comments
+FROM dbo.MSdistribution_history h JOIN dbo.MSdistribution_agents a ON a.id = h.agent_id
+WHERE h.comments LIKE '%validation%' ORDER BY h.time DESC;
+FIN
+NOTA 5) Auditoría de inventario (solo filas con diferencia distinta de 0)
+SQL sucursala SucursalA
+SELECT sku, balance, esperado, diferencia FROM dbo.v_auditoria_stock WHERE diferencia <> 0;
+FIN
+SQL sucursalb SucursalB
+SELECT sku, balance, esperado, diferencia FROM dbo.v_auditoria_stock WHERE diferencia <> 0;
+FIN
